@@ -47,9 +47,6 @@ You need Go 1.22 or newer.
 go install github.com/hariya99/team-memory/cmd/tm@latest
 ```
 
-While this repository is private, tell Go not to use the public proxy for it first:
-`go env -w GOPRIVATE=github.com/hariya99/team-memory` (your git credentials are used to fetch it).
-
 Or build from a checkout: `go build -o ~/go/bin/tm ./cmd/tm`.
 
 ## Add it to a project
