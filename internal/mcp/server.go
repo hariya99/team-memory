@@ -5,6 +5,7 @@ package mcp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hariya99/team-memory/internal/app"
-	"github.com/hariya99/team-memory/internal/search"
 )
 
 const protocolVersion = "2025-06-18"
@@ -97,18 +97,18 @@ func (s *Server) handle(req request) (any, *rpcError) {
 		if v == "" {
 			v = protocolVersion
 		}
-		return map[string]any{
-			"protocolVersion": v,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "team-memory", "version": s.Version},
-			"instructions": "Team memory holds lessons approved by this project's contributors. " +
+		return initializeResult{
+			ProtocolVersion: v,
+			Capabilities:    capabilities{Tools: struct{}{}},
+			ServerInfo:      serverInfo{Name: "team-memory", Version: s.Version},
+			Instructions: "Team memory holds lessons approved by this project's contributors. " +
 				"Search it with a description of your task before starting work, read matching notes, and follow them. " +
 				"Only call propose after the user has explicitly approved the exact lesson text.",
 		}, nil
 	case "ping":
-		return map[string]any{}, nil
+		return struct{}{}, nil
 	case "tools/list":
-		return map[string]any{"tools": s.tools()}, nil
+		return toolsListResult{Tools: s.listTools()}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -117,177 +117,92 @@ func (s *Server) handle(req request) (any, *rpcError) {
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{-32602, "invalid params"}
 		}
-		text, err := s.call(p.Name, p.Arguments)
+		text, err := s.callTool(p.Name, p.Arguments)
 		if err != nil {
-			return toolResult(err.Error(), true), nil
+			return newToolResult(err.Error(), true), nil
 		}
-		return toolResult(text, false), nil
+		return newToolResult(text, false), nil
 	default:
 		return nil, &rpcError{-32601, "method not found: " + req.Method}
 	}
 }
 
-func toolResult(text string, isErr bool) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{{"type": "text", "text": text}},
-		"isError": isErr,
-	}
+type initializeResult struct {
+	ProtocolVersion string       `json:"protocolVersion"`
+	Capabilities    capabilities `json:"capabilities"`
+	ServerInfo      serverInfo   `json:"serverInfo"`
+	Instructions    string       `json:"instructions"`
 }
 
-func (s *Server) call(name string, raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
-	switch name {
-	case "search":
-		var a struct {
-			Query          string `json:"query"`
-			Limit          int    `json:"limit"`
-			Domain         string `json:"domain"`
-			Type           string `json:"type"`
-			IncludeHistory bool   `json:"include_history"`
-		}
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", err
-		}
-		if strings.TrimSpace(a.Query) == "" {
-			return "", fmt.Errorf("query is required")
-		}
-		res := s.App.Search(search.Options{Query: a.Query, Limit: a.Limit, Domain: a.Domain, Type: a.Type, IncludeHistory: a.IncludeHistory})
-		return app.FormatResults(a.Query, res), nil
-	case "read":
-		var a struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", err
-		}
-		return s.App.Read(a.ID)
-	case "map":
-		return s.App.Map(false), nil
-	case "feedback":
-		var a struct {
-			ID      string `json:"id"`
-			Helpful bool   `json:"helpful"`
-			Comment string `json:"comment"`
-		}
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", err
-		}
-		if a.ID == "" {
-			return "", fmt.Errorf("id is required")
-		}
-		return s.App.Feedback(a.ID, a.Helpful, a.Comment), nil
-	case "propose":
-		if s.ReadOnly {
-			return "", fmt.Errorf("this server is read-only")
-		}
-		var a struct {
-			Scope        string   `json:"scope"`
-			Title        string   `json:"title"`
-			Type         string   `json:"type"`
-			Domain       string   `json:"domain"`
-			Tags         []string `json:"tags"`
-			When         string   `json:"when"`
-			Lesson       string   `json:"lesson"`
-			Why          string   `json:"why"`
-			Example      string   `json:"example"`
-			Evidence     []string `json:"evidence"`
-			Owner        string   `json:"owner"`
-			Author       string   `json:"author"`
-			ApprovedBy   string   `json:"approved_by"`
-			Supersedes   string   `json:"supersedes"`
-			ReviewMonths int      `json:"review_months"`
-		}
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", err
-		}
-		return s.App.Propose(app.Proposal(a), s.Now())
-	}
-	return "", fmt.Errorf("unknown tool %q", name)
+type capabilities struct {
+	Tools struct{} `json:"tools"`
 }
 
-func (s *Server) tools() []map[string]any {
-	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
-	list := func(desc string) map[string]any {
-		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
-	}
-	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
-	tools := []map[string]any{
-		{
-			"name":        "search",
-			"description": "Find lessons that apply to a task. Pass a plain description of what you are about to do (not just keywords). Returns ranked note IDs with their summaries; call read for the full note.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query":           str("What you are working on, in a sentence"),
-					"limit":           map[string]any{"type": "integer", "description": "Maximum results (default 5)"},
-					"domain":          str("Only this domain, e.g. billing"),
-					"type":            map[string]any{"type": "string", "enum": []string{"business-rule", "decision", "gotcha", "playbook", "reference"}},
-					"include_history": map[string]any{"type": "boolean", "description": "Include superseded lessons"},
-				},
-				"required": []string{"query"},
-			},
-			"annotations": ro,
-		},
-		{
-			"name":        "read",
-			"description": "Read a lesson in full by its ID (e.g. billing/refund-approval, or org:billing/refund-approval for a specific scope).",
-			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"id": str("Note ID from search or map")},
-				"required":   []string{"id"},
-			},
-			"annotations": ro,
-		},
-		{
-			"name":        "map",
-			"description": "List every current lesson, grouped by scope and domain, with one line each.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-			"annotations": ro,
-		},
-		{
-			"name":        "feedback",
-			"description": "Record whether a lesson helped with the task. Call it after using a lesson; it guides which lessons the team keeps.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":      str("Note ID"),
-					"helpful": map[string]any{"type": "boolean"},
-					"comment": str("Optional: what was missing or wrong"),
-				},
-				"required": []string{"id", "helpful"},
-			},
-		},
-	}
-	if !s.ReadOnly {
-		tools = append(tools, map[string]any{
-			"name": "propose",
-			"description": "Write a lesson to disk. ONLY call this after the user has seen and explicitly approved the exact text. " +
-				"scope=personal (default) stays on this machine; scope=project writes to the repo's knowledge folder for a pull request and requires approved_by. Never include secrets or personal data.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"scope":         map[string]any{"type": "string", "enum": []string{"personal", "project"}},
-					"title":         str("Short, specific title stating the lesson"),
-					"type":          map[string]any{"type": "string", "enum": []string{"business-rule", "decision", "gotcha", "playbook", "reference"}},
-					"domain":        str("Area of the system or business, e.g. billing"),
-					"tags":          list("A few search keywords"),
-					"when":          str("One sentence: the situation in which this lesson applies"),
-					"lesson":        str("What to do (or avoid), concretely"),
-					"why":           str("The reason, especially business or historical context the code does not show"),
-					"example":       str("Optional concrete example: command, snippet or case"),
-					"evidence":      list("Links to PRs, incidents, tickets or docs"),
-					"owner":         str("GitHub handle of the person who answers questions about it"),
-					"author":        str("GitHub handle of who recorded it"),
-					"approved_by":   str("GitHub handle of the person who approved it (required for project scope)"),
-					"supersedes":    str("ID of an older note in the same scope that this replaces"),
-					"review_months": map[string]any{"type": "integer", "description": "Months until it should be re-checked (default 6)"},
-				},
-				"required": []string{"title", "type", "when", "lesson", "why"},
-			},
-			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+type serverInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type toolsListResult struct {
+	Tools []toolInfo `json:"tools"`
+}
+
+// toolInfo is how tools/list describes a tool.
+type toolInfo struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	InputSchema *objectSchema `json:"inputSchema"`
+	Annotations annotations   `json:"annotations"`
+}
+
+// annotations are hints to the client. None of the tools reach outside
+// the knowledge folders or destroy data.
+type annotations struct {
+	ReadOnlyHint    bool `json:"readOnlyHint"`
+	DestructiveHint bool `json:"destructiveHint"`
+	OpenWorldHint   bool `json:"openWorldHint"`
+}
+
+type toolResult struct {
+	Content []textContent `json:"content"`
+	IsError bool          `json:"isError"`
+}
+
+type textContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+func newToolResult(text string, isErr bool) toolResult {
+	return toolResult{Content: []textContent{{Type: "text", Text: text}}, IsError: isErr}
+}
+
+// listTools describes the tools this server offers.
+func (s *Server) listTools() []toolInfo {
+	var out []toolInfo
+	for _, t := range toolset {
+		if t.writesNotes && s.ReadOnly {
+			continue
+		}
+		out = append(out, toolInfo{
+			Name:        t.name,
+			Description: t.description,
+			InputSchema: t.handler.schema(),
+			Annotations: annotations{ReadOnlyHint: t.readOnly},
 		})
 	}
-	return tools
+	return out
+}
+
+// callTool runs the named tool. Its error is reported to the model as a
+// tool result, not as a protocol error.
+func (s *Server) callTool(name string, raw json.RawMessage) (string, error) {
+	t, ok := findTool(name)
+	if !ok {
+		return "", fmt.Errorf("unknown tool %q", name)
+	}
+	if t.writesNotes && s.ReadOnly {
+		return "", errors.New("this server is read-only")
+	}
+	return t.handler.call(s, raw)
 }
