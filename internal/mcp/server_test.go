@@ -92,3 +92,16 @@ func TestReadOnlyHidesPropose(t *testing.T) {
 		t.Fatal("propose should fail in read-only mode")
 	}
 }
+
+func TestMissingRequiredArgumentIsToolError(t *testing.T) {
+	rs := roundTrip(t, server(t, false),
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"feedback","arguments":{"id":"payments/webhooks-arrive-more-than-once"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nope","arguments":{}}}`,
+	)
+	if rs[0]["result"].(map[string]any)["isError"] != true || !strings.Contains(text(rs[0]), "helpful is required") {
+		t.Fatalf("feedback without helpful: %v", rs[0])
+	}
+	if rs[1]["result"].(map[string]any)["isError"] != true || !strings.Contains(text(rs[1]), "unknown tool") {
+		t.Fatalf("unknown tool: %v", rs[1])
+	}
+}
