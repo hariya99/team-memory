@@ -16,8 +16,10 @@ import (
 	"github.com/hariya99/team-memory/internal/search"
 )
 
+// version is reported by `tm version` and to MCP clients in serverInfo.
 var version = "0.1.0"
 
+// usageText is printed for `tm help` and whenever the command line is wrong.
 const usageText = `tm — shared, human-approved memory for coding agents
 
 Usage:
@@ -40,6 +42,8 @@ Environment:
   TM_PROJECT_DIR   project notes (default <repo>/knowledge)
 `
 
+// main dispatches to one run function per subcommand. A failing command
+// prints its error and exits 1; a usage mistake exits 2.
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Print(usageText)
@@ -76,6 +80,8 @@ func main() {
 	}
 }
 
+// load builds the App for the repository that contains the working
+// directory, so every command sees the same scopes the agent does.
 func load() (*app.App, error) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -84,6 +90,9 @@ func load() (*app.App, error) {
 	return app.New(wd)
 }
 
+// runInit implements `tm init [--force] [dir]`. It installs the scaffold into
+// dir (the current directory by default), reports what it created, updated
+// or left alone, and prints the steps the user still has to take by hand.
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	force := fs.Bool("force", false, "overwrite existing files")
@@ -116,6 +125,9 @@ Done. Next:
 	return nil
 }
 
+// runServe implements `tm serve [--read-only]`: it runs the MCP server on
+// stdin and stdout until the client closes the connection. With --read-only
+// the server does not offer the propose tool, so agents cannot write notes.
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	ro := fs.Bool("read-only", false, "do not offer the propose tool")
@@ -128,6 +140,10 @@ func runServe(args []string) error {
 	return s.Serve(os.Stdin, os.Stdout)
 }
 
+// runMap implements `tm map [--hook]`, which prints every current lesson.
+// With --hook it prints the session-start form, which adds instructions for
+// the agent; in that form a load error is swallowed so that a broken
+// configuration never prevents a coding session from starting.
 func runMap(args []string) error {
 	fs := flag.NewFlagSet("map", flag.ExitOnError)
 	hook := fs.Bool("hook", false, "session-start form with instructions for the agent")
@@ -143,6 +159,8 @@ func runMap(args []string) error {
 	return nil
 }
 
+// runSearch implements `tm search <query>`. The remaining words form the
+// query, and flags may appear before or after them.
 func runSearch(args []string) error {
 	fs := flag.NewFlagSet("search", flag.ExitOnError)
 	limit := fs.Int("limit", 5, "maximum results")
@@ -163,7 +181,10 @@ func runSearch(args []string) error {
 	return nil
 }
 
-// reorder moves flags before positional words so `tm search fix login --limit 3` works.
+// reorder moves flags ahead of positional words, because the flag package
+// stops parsing at the first non-flag argument. That lets users type flags
+// anywhere, as in `tm search fix login --limit 3`. A flag without "=" takes
+// the next argument as its value, except --history, which is boolean.
 func reorder(args []string) []string {
 	var flags, words []string
 	for i := 0; i < len(args); i++ {
@@ -181,6 +202,7 @@ func reorder(args []string) []string {
 	return append(flags, words...)
 }
 
+// runRead implements `tm read <id>`, which prints one lesson in full.
 func runRead(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: tm read <id>")
@@ -197,6 +219,9 @@ func runRead(args []string) error {
 	return nil
 }
 
+// runLint implements `tm lint [--strict]`. It prints every issue and fails
+// if any is an error, so CI can block a pull request with a bad note.
+// --strict turns overdue reviews from warnings into errors.
 func runLint(args []string) error {
 	fs := flag.NewFlagSet("lint", flag.ExitOnError)
 	strict := fs.Bool("strict", false, "treat overdue reviews as errors")
@@ -220,6 +245,8 @@ func runLint(args []string) error {
 	return nil
 }
 
+// runStats implements `tm stats`: a table of how often each lesson was
+// surfaced, read and rated, so the team can see which lessons earn their keep.
 func runStats() error {
 	a, err := load()
 	if err != nil {

@@ -19,15 +19,19 @@ import (
 	"github.com/hariya99/team-memory/internal/usage"
 )
 
-// App is a loaded view of every scope.
+// App carries what every operation needs: where each scope's notes live,
+// the optional embeddings client and the usage log. Notes are re-read from
+// disk on each call, so an App never serves stale lessons.
 type App struct {
 	Cfg   *store.Config
-	Emb   *embed.Client
-	Usage *usage.Log
-	Warn  func(string)
+	Emb   *embed.Client // nil when semantic search is not configured
+	Usage *usage.Log    // nil disables usage tracking
+	Warn  func(string)  // receives problems that should not stop the operation
 }
 
-// New resolves the configuration from dir.
+// New returns an App for the repository containing dir. Folder locations come
+// from store.Resolve, and the embeddings client from the TM_EMBED_* variables.
+// Warnings go to stderr, so they never mix with MCP traffic on stdout.
 func New(dir string) (*App, error) {
 	cfg, err := store.Resolve(dir)
 	if err != nil {
@@ -41,6 +45,8 @@ func New(dir string) (*App, error) {
 	}, nil
 }
 
+// notes loads every scope, reporting unreadable or malformed files through
+// Warn so that one bad note does not hide the rest.
 func (a *App) notes() []*note.Note {
 	ns, errs := a.Cfg.LoadAll()
 	for _, e := range errs {
@@ -49,11 +55,14 @@ func (a *App) notes() []*note.Note {
 	return ns
 }
 
-// MaxMapEntries caps the map shown at session start so it stays small.
+// MaxMapEntries caps the map shown at session start, so a large knowledge
+// base does not crowd out the agent's context. Search still finds the rest.
 const MaxMapEntries = 120
 
-// Map lists every visible, non-superseded note grouped by scope and domain.
-// With brief set, it adds the instructions an agent needs at session start.
+// Map lists every visible, non-superseded, non-draft note, grouped by scope
+// (narrowest first) and then by domain, one line per note. With brief set,
+// it prepends the instructions an agent needs at session start. The output
+// is plain Markdown, for both agents and terminals.
 func (a *App) Map(brief bool) string {
 	notes := search.Visible(a.notes())
 	var live []*note.Note
@@ -109,6 +118,8 @@ func (a *App) Map(brief bool) string {
 	return b.String()
 }
 
+// scopeOrder sorts scopes narrowest first, the order in which they override
+// one another.
 func scopeOrder(s string) int {
 	switch s {
 	case "personal":
@@ -119,6 +130,7 @@ func scopeOrder(s string) int {
 	return 2
 }
 
+// scopeLabel is the heading Map shows for a scope.
 func scopeLabel(s string) string {
 	switch s {
 	case "personal":
@@ -129,7 +141,8 @@ func scopeLabel(s string) string {
 	return "Project"
 }
 
-// Search runs a query and logs which notes were returned.
+// Search ranks notes for opts (see search.Run) and records each returned note
+// as a "hit" in the usage log, so stats can show which lessons surface.
 func (a *App) Search(opts search.Options) []search.Result {
 	res := search.Run(a.notes(), opts, a.Emb, a.Warn)
 	var ev []usage.Event
@@ -140,7 +153,10 @@ func (a *App) Search(opts search.Options) []search.Result {
 	return res
 }
 
-// FormatResults renders search results for an agent or a terminal.
+// FormatResults renders search results as text for an agent or a terminal.
+// Each result shows who owns and approved the note and why it matched, so the
+// reader can judge how far to trust it. An empty result says so explicitly,
+// which tells an agent to carry on rather than keep searching.
 func FormatResults(q string, res []search.Result) string {
 	if len(res) == 0 {
 		return fmt.Sprintf("No lessons match %q. Proceed normally, and consider recording what you learn with /lesson.", q)
@@ -164,6 +180,7 @@ func FormatResults(q string, res []search.Result) string {
 	return b.String()
 }
 
+// dash shows an empty field as an em dash, so a missing value is visible.
 func dash(s string) string {
 	if s == "" {
 		return "—"
@@ -171,8 +188,11 @@ func dash(s string) string {
 	return s
 }
 
-// Read returns a note's full text. id may be prefixed with a scope, as in
-// "org:billing/refund-approval"; otherwise the narrowest match wins.
+// Read returns a note's full text, headed by its scope and path, and records
+// the read in the usage log. id may be prefixed with a scope, as in
+// "org:billing/refund-approval"; otherwise the narrowest match wins. A leading
+// slash and a trailing ".md" are tolerated. A superseded note is still
+// returned, but with a pointer to the note that replaces it.
 func (a *App) Read(id string) (string, error) {
 	scope := ""
 	if s, rest, ok := strings.Cut(id, ":"); ok && note.Contains(note.Scopes, s) {
@@ -197,29 +217,40 @@ func (a *App) Read(id string) (string, error) {
 	return "", fmt.Errorf("no note with ID %q (IDs look like domain/slug; use search or map to find them)", id)
 }
 
-// Proposal is a lesson to write after a human has approved it.
+// Proposal is a lesson to write after a human has approved it. Its fields map
+// onto a note's front matter and body; see Propose for which are required.
 type Proposal struct {
 	Scope        string // personal (default) or project
 	Title        string
 	Type         string
 	Domain       string
 	Tags         []string
-	When         string
-	Lesson       string // what to do
-	Why          string // the reason, especially business context
-	Example      string // optional concrete example
-	Evidence     []string
-	Owner        string
+	When         string   // the situation in which the lesson applies
+	Lesson       string   // what to do
+	Why          string   // the reason, especially business context
+	Example      string   // optional concrete example
+	Evidence     []string // links to PRs, incidents or docs
+	Owner        string   // handle of whoever answers questions; defaults to ApprovedBy, then Author
 	Author       string
-	ApprovedBy   string
+	ApprovedBy   string // required for project scope
 	Supersedes   string // ID of a note in the same scope that this replaces
-	ReviewMonths int
+	ReviewMonths int    // months until review; 6 when zero
 }
 
+// handleRe matches a GitHub user name, with or without the leading "@".
 var handleRe = regexp.MustCompile(`^@?[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// Propose writes an approved lesson to disk. It never commits or pushes;
-// sharing happens through a normal pull request.
+// Propose validates an approved lesson and writes it as a new note, returning
+// a message that tells the agent what happened and what to do next.
+//
+// Title, Type, When, Lesson and Why are required, as is ApprovedBy for the
+// project scope. A personal note without an approver is saved as a draft.
+// Propose refuses to write text that looks like it contains a secret, and it
+// never overwrites an existing note. With Supersedes set, the old note is kept
+// for history and marked as superseded by the new one.
+//
+// Propose only writes files: it never commits or pushes, because sharing a
+// lesson must go through a normal, human-reviewed pull request.
 func (a *App) Propose(p Proposal, now time.Time) (string, error) {
 	if p.Scope == "" {
 		p.Scope = "personal"
@@ -317,6 +348,7 @@ func (a *App) Propose(p Proposal, now time.Time) (string, error) {
 	return msg, nil
 }
 
+// at normalizes a GitHub handle to the "@name" form used in front matter.
 func at(h string) string {
 	h = strings.TrimSpace(h)
 	if h == "" || strings.HasPrefix(h, "@") {
@@ -325,8 +357,10 @@ func at(h string) string {
 	return "@" + h
 }
 
-// markSuperseded edits only the status and superseded_by lines, leaving the
-// rest of the file exactly as its author wrote it.
+// markSuperseded marks the note at path as replaced by newID. It edits only
+// the status and superseded_by lines (adding them if absent) and leaves the
+// rest of the file exactly as its author wrote it, so the change reviews as a
+// two-line diff.
 func markSuperseded(path, newID string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -356,7 +390,10 @@ func markSuperseded(path, newID string) error {
 	return os.WriteFile(path, []byte("---\n"+strings.Join(lines, "\n")+rest), 0o644)
 }
 
-// Feedback records whether a note helped.
+// Feedback records in the usage log whether a note helped with a task, with
+// an optional comment, and returns an acknowledgement for the agent. An id
+// without a scope prefix is taken to be a project note, the scope agents
+// most often rate.
 func (a *App) Feedback(id string, helpful bool, comment string) string {
 	if !strings.Contains(id, ":") {
 		id = "project:" + id
@@ -365,7 +402,9 @@ func (a *App) Feedback(id string, helpful bool, comment string) string {
 	return "Thanks, recorded."
 }
 
-// Lint checks every scope.
+// Lint checks the notes in every scope and returns the issues found. Files
+// that cannot be parsed become errors too. With strict set, overdue reviews
+// are errors rather than warnings.
 func (a *App) Lint(strict bool) []lint.Issue {
 	ns, errs := a.Cfg.LoadAll()
 	var issues []lint.Issue

@@ -18,13 +18,15 @@ import (
 	"time"
 )
 
-// Client embeds text and caches note vectors on disk by content hash.
+// Client embeds text through the endpoint and caches note vectors on disk,
+// keyed by a hash of the note's content, so an unchanged note is embedded
+// only once. A Client is safe for concurrent use.
 type Client struct {
 	URL   string // base URL, e.g. http://localhost:11434/v1
 	Model string // e.g. nomic-embed-text
 	Key   string // API key; empty for Ollama
 
-	CachePath string
+	CachePath string // JSON file of cached vectors; empty disables the disk cache
 	http      *http.Client
 	mu        sync.Mutex
 	cache     map[string][]float32
@@ -55,6 +57,9 @@ func FromEnv(cacheDir string) *Client {
 	return c
 }
 
+// safe turns a model name such as "text-embedding-3-small" or
+// "org/model:tag" into a string usable in a file name, so that each model
+// keeps its own cache file.
 func safe(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
@@ -64,6 +69,8 @@ func safe(s string) string {
 	}, s)
 }
 
+// load reads the disk cache. A missing or corrupt cache file starts an empty
+// cache: it only costs extra embedding calls, never a failed search.
 func (c *Client) load() {
 	c.cache = map[string][]float32{}
 	if c.CachePath == "" {
@@ -75,7 +82,8 @@ func (c *Client) load() {
 	}
 }
 
-// Save writes new cached vectors to disk.
+// Save writes the cache to disk if any vector was added since the last save.
+// Call it after a batch of Cached calls; it does nothing without a CachePath.
 func (c *Client) Save() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -93,7 +101,9 @@ func (c *Client) Save() error {
 	return os.WriteFile(c.CachePath, data, 0o644)
 }
 
-// Cached returns the vector for key, embedding text if it is not cached yet.
+// Cached returns the vector stored under key, embedding text and storing the
+// result if there is none yet. key should identify the content of text, such
+// as note.Note.Hash, so that editing a note gives it a fresh vector.
 func (c *Client) Cached(key, text string) ([]float32, error) {
 	c.mu.Lock()
 	v, ok := c.cache[key]
@@ -112,7 +122,9 @@ func (c *Client) Cached(key, text string) ([]float32, error) {
 	return vs[0], nil
 }
 
-// Embed embeds a batch of texts.
+// Embed returns one vector per text, in the same order, by calling the
+// endpoint's /embeddings route. It fails on any non-200 response or if the
+// endpoint returns a different number of vectors than texts sent.
 func (c *Client) Embed(texts []string) ([][]float32, error) {
 	body, _ := json.Marshal(map[string]any{"model": c.Model, "input": texts})
 	req, err := http.NewRequest("POST", c.URL+"/embeddings", bytes.NewReader(body))
@@ -154,7 +166,9 @@ func (c *Client) Embed(texts []string) ([][]float32, error) {
 	return vs, nil
 }
 
-// Cosine returns the cosine similarity of two vectors.
+// Cosine returns the cosine similarity of a and b, from -1 to 1. It returns 0
+// for vectors of different lengths or zero length, so a model mismatch
+// degrades to "no match" rather than a panic.
 func Cosine(a, b []float32) float64 {
 	if len(a) != len(b) || len(a) == 0 {
 		return 0

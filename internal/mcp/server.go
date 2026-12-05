@@ -15,19 +15,24 @@ import (
 	"github.com/hariya99/team-memory/internal/app"
 )
 
+// protocolVersion is the MCP revision this server implements. It is offered
+// to clients that do not ask for a revision of their own.
 const protocolVersion = "2025-06-18"
 
-// Server answers MCP requests using an App.
+// Server answers MCP requests by calling an App. Set the exported fields,
+// then call Serve once.
 type Server struct {
 	App      *app.App
-	ReadOnly bool // hide the propose tool
-	Version  string
-	Now      func() time.Time
+	ReadOnly bool             // hide the propose tool
+	Version  string           // reported to clients in serverInfo
+	Now      func() time.Time // the clock for dates in new notes; time.Now when nil
 
-	mu  sync.Mutex
-	out *json.Encoder
+	mu  sync.Mutex    // serializes writes to out
+	out *json.Encoder // the response stream, set by Serve
 }
 
+// request is a JSON-RPC 2.0 request. A request without an ID is a
+// notification, which gets no response.
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -35,11 +40,14 @@ type request struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+// rpcError is a JSON-RPC 2.0 error object, for protocol-level failures such
+// as an unknown method. Failures inside a tool are tool results instead.
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
+// response is a JSON-RPC 2.0 response. Exactly one of Result and Error is set.
 type response struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -47,7 +55,10 @@ type response struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// Serve reads requests from r and writes responses to w until r closes.
+// Serve reads newline-delimited JSON-RPC requests from r and writes a
+// response to w for each one that has an ID, until r is exhausted. A line
+// that is not valid JSON gets a parse error response and does not stop the
+// server. Serve returns the read error, if any; lines over 4 MiB are an error.
 func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	if s.Now == nil {
 		s.Now = time.Now
@@ -80,12 +91,17 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	return sc.Err()
 }
 
+// send writes one response as a single line. Write errors are dropped: if the
+// client has gone, the next read ends Serve anyway.
 func (s *Server) send(r response) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.out.Encode(r)
 }
 
+// handle answers one request and returns either the result to send or a
+// protocol error. Errors from tools are returned as results with isError
+// set, because MCP reports those to the model rather than to the client.
 func (s *Server) handle(req request) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
@@ -127,6 +143,8 @@ func (s *Server) handle(req request) (any, *rpcError) {
 	}
 }
 
+// initializeResult answers initialize. Instructions tell the agent how the
+// tools are meant to be used together.
 type initializeResult struct {
 	ProtocolVersion string       `json:"protocolVersion"`
 	Capabilities    capabilities `json:"capabilities"`
@@ -134,15 +152,18 @@ type initializeResult struct {
 	Instructions    string       `json:"instructions"`
 }
 
+// capabilities declares that this server offers tools and nothing else.
 type capabilities struct {
 	Tools struct{} `json:"tools"`
 }
 
+// serverInfo identifies this server to the client.
 type serverInfo struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 }
 
+// toolsListResult answers tools/list.
 type toolsListResult struct {
 	Tools []toolInfo `json:"tools"`
 }
@@ -163,21 +184,26 @@ type annotations struct {
 	OpenWorldHint   bool `json:"openWorldHint"`
 }
 
+// toolResult answers tools/call. IsError tells the model that the text
+// describes a failure it can correct, such as a missing argument.
 type toolResult struct {
 	Content []textContent `json:"content"`
 	IsError bool          `json:"isError"`
 }
 
+// textContent is a block of plain text in a tool result.
 type textContent struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
+// newToolResult wraps text in a single-block tool result.
 func newToolResult(text string, isErr bool) toolResult {
 	return toolResult{Content: []textContent{{Type: "text", Text: text}}, IsError: isErr}
 }
 
-// listTools describes the tools this server offers.
+// listTools describes the tools this server offers, in toolset order,
+// leaving out those that write notes when the server is read-only.
 func (s *Server) listTools() []toolInfo {
 	var out []toolInfo
 	for _, t := range toolset {
@@ -194,8 +220,10 @@ func (s *Server) listTools() []toolInfo {
 	return out
 }
 
-// callTool runs the named tool. Its error is reported to the model as a
-// tool result, not as a protocol error.
+// callTool runs the named tool with its raw JSON arguments and returns the
+// text to show the model. An unknown tool, invalid arguments or a refusal in
+// read-only mode are errors, which handle reports to the model as a tool
+// result rather than as a protocol error.
 func (s *Server) callTool(name string, raw json.RawMessage) (string, error) {
 	t, ok := findTool(name)
 	if !ok {

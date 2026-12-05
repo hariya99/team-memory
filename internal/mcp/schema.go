@@ -26,14 +26,15 @@ var enums = map[string][]string{
 	"proposeScope": {"personal", "project"},
 }
 
-// objectSchema is a tool's inputSchema.
+// objectSchema is a tool's inputSchema: a JSON Schema object with one
+// property per argument.
 type objectSchema struct {
 	Type       string                 `json:"type"`
 	Properties map[string]*propSchema `json:"properties"`
 	Required   []string               `json:"required,omitempty"`
 }
 
-// propSchema describes one argument.
+// propSchema is the JSON Schema of one argument.
 type propSchema struct {
 	Type        string      `json:"type"`
 	Description string      `json:"description,omitempty"`
@@ -75,6 +76,8 @@ func schemaFor(t reflect.Type) *objectSchema {
 	return s
 }
 
+// jsonType returns the JSON Schema type for field f of struct t, and panics
+// on a field type the schema cannot describe.
 func jsonType(t reflect.Type, f reflect.StructField) string {
 	switch f.Type.Kind() {
 	case reflect.String:
@@ -91,8 +94,11 @@ func jsonType(t reflect.Type, f reflect.StructField) string {
 	panic(fmt.Sprintf("mcp: %s.%s: unsupported type %s", t, f.Name, f.Type))
 }
 
-// decodeArgs checks that every required argument is present, then decodes
-// raw into dst.
+// decodeArgs decodes a tool's raw JSON arguments into dst after checking that
+// every argument the schema s requires is present and not null. Empty raw
+// input is treated as an empty object, for tools called with no arguments.
+// Whether a present value is acceptable (for example, not blank) is left to
+// the tool.
 func decodeArgs(raw json.RawMessage, s *objectSchema, dst any) error {
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")

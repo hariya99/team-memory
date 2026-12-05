@@ -18,10 +18,10 @@ import (
 
 // Config holds the resolved folders. Empty means the scope is not in use.
 type Config struct {
-	RepoRoot    string
-	ProjectDir  string
-	PersonalDir string
-	OrgDir      string
+	RepoRoot    string // the enclosing git repository, or "" outside one
+	ProjectDir  string // project scope
+	PersonalDir string // personal scope
+	OrgDir      string // org scope
 	StateDir    string // usage log and embedding cache; never committed
 }
 
@@ -31,8 +31,14 @@ type fileConfig struct {
 	OrgDir       string `json:"org_dir"`
 }
 
-// Resolve works out the folders from the current directory, the optional
-// .team-memory.json file and environment variables (which win).
+// Resolve works out each scope's folder for a session started in start.
+//
+// The project scope is <repo>/knowledge, where <repo> is the git repository
+// containing start. The repository's optional .team-memory.json can rename
+// that folder and point at an org checkout. The TM_PROJECT_DIR,
+// TM_PERSONAL_DIR, TM_ORG_DIR and TM_STATE_DIR variables override everything.
+// Resolve fails only if .team-memory.json is malformed or no project folder
+// can be found.
 func Resolve(start string) (*Config, error) {
 	home, _ := os.UserHomeDir()
 	c := &Config{
@@ -75,6 +81,9 @@ func Resolve(start string) (*Config, error) {
 	return c, nil
 }
 
+// expand resolves a path from .team-memory.json: "~/" means the home folder,
+// and a relative path is relative to the repository root, not to wherever
+// the command happened to be run.
 func expand(p, root, home string) string {
 	if len(p) > 1 && p[:2] == "~/" {
 		return filepath.Join(home, p[2:])
@@ -85,6 +94,9 @@ func expand(p, root, home string) string {
 	return p
 }
 
+// findRepoRoot returns the nearest folder at or above dir that contains a
+// .git entry (a folder, or a file in worktrees and submodules), or "" if
+// there is none.
 func findRepoRoot(dir string) string {
 	dir, _ = filepath.Abs(dir)
 	for {
@@ -99,7 +111,8 @@ func findRepoRoot(dir string) string {
 	}
 }
 
-// Dir returns the folder for a scope.
+// Dir returns the folder for scope: "personal", "project" or "org". Any other
+// value gets the project folder, the scope shared lessons usually live in.
 func (c *Config) Dir(scope string) string {
 	switch scope {
 	case "personal":
@@ -111,7 +124,9 @@ func (c *Config) Dir(scope string) string {
 	}
 }
 
-// LoadAll loads every scope, narrowest first.
+// LoadAll loads the notes of every scope, narrowest first (personal, project,
+// org). Search relies on that order to let a narrower note override a broader
+// one with the same ID. Errors from individual files are collected, not fatal.
 func (c *Config) LoadAll() ([]*note.Note, []error) {
 	var all []*note.Note
 	var errs []error

@@ -20,8 +20,13 @@ type Issue struct {
 	Message  string
 }
 
+// String formats the issue as "path: severity: message", the layout editors
+// and CI logs recognise as a file location.
 func (i Issue) String() string { return fmt.Sprintf("%s: %s: %s", i.Path, i.Severity, i.Message) }
 
+// secretPatterns recognise the credentials most often pasted by mistake.
+// Each name is shown to the user, so it should say what kind of secret was
+// found.
 var secretPatterns = []struct {
 	name string
 	re   *regexp.Regexp
@@ -37,15 +42,22 @@ var secretPatterns = []struct {
 	{"connection string with password", regexp.MustCompile(`\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]{3,}@`)},
 }
 
+// dateRe matches the YYYY-MM-DD dates used in front matter.
 var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // Options control which checks are strict.
 type Options struct {
-	Now          time.Time
-	StrictReview bool // overdue review_by is an error instead of a warning
+	Now          time.Time // the date reviews are checked against; time.Now when zero
+	StrictReview bool      // overdue review_by is an error instead of a warning
 }
 
-// Notes lints a set of notes from one or more scopes.
+// Notes checks each note and returns every issue found, sorted by path.
+//
+// Errors are problems that make a note unfit to share: missing required
+// fields, unknown types or statuses, unapproved shared notes, broken
+// superseded_by links, bad dates and possible secrets. Warnings point at notes
+// that work but could be better: an overdue review, a missing "## Why"
+// section, an over-long "when" or a duplicate title within a scope.
 func Notes(notes []*note.Note, opts Options) []Issue {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
@@ -129,7 +141,9 @@ func Notes(notes []*note.Note, opts Options) []Issue {
 	return issues
 }
 
-// Secrets returns the kinds of secret that text appears to contain.
+// Secrets returns the names of the kinds of secret that text appears to
+// contain, such as "AWS access key", or nil if it looks clean. It is used both
+// by lint and to refuse writing a proposed lesson.
 func Secrets(text string) []string {
 	var found []string
 	for _, p := range secretPatterns {
@@ -140,6 +154,7 @@ func Secrets(text string) []string {
 	return found
 }
 
+// orDash names the owner in a message, or says "the owner" when none is set.
 func orDash(s string) string {
 	if s == "" {
 		return "the owner"
