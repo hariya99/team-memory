@@ -1,0 +1,68 @@
+package note
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestParseAndRender(t *testing.T) {
+	src := `---
+title: "Refunds: older than 30 days need approval"
+type: business-rule        # a comment
+status: active
+domain: billing
+tags: [refunds, "finance team", approval]
+when: Changing refund logic
+owner: "@priya"
+approved_by: "@priya"
+created: 2026-11-20
+review_by: 2027-05-20
+evidence: ["PR #412", https://example.com/x]
+custom: kept
+---
+
+## Lesson
+
+Do the thing.
+`
+	n, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Title != "Refunds: older than 30 days need approval" || n.Type != "business-rule" || n.Owner != "@priya" {
+		t.Fatalf("bad fields: %+v", n)
+	}
+	if !reflect.DeepEqual(n.Tags, []string{"refunds", "finance team", "approval"}) {
+		t.Fatalf("tags = %q", n.Tags)
+	}
+	if !reflect.DeepEqual(n.Evidence, []string{"PR #412", "https://example.com/x"}) {
+		t.Fatalf("evidence = %q", n.Evidence)
+	}
+	if n.Fields["custom"] != "kept" || !strings.HasPrefix(n.Body, "## Lesson") {
+		t.Fatalf("custom/body wrong: %q %q", n.Fields["custom"], n.Body)
+	}
+
+	again, err := Parse([]byte(Render(n)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Title != n.Title || !reflect.DeepEqual(again.Tags, n.Tags) || again.Owner != n.Owner ||
+		!reflect.DeepEqual(again.Evidence, n.Evidence) || again.Body != n.Body {
+		t.Fatalf("round trip changed the note:\n%s", Render(n))
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	for _, src := range []string{"no front matter", "---\ntitle: x\n", "---\nnot a pair\n---\n"} {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Errorf("expected error for %q", src)
+		}
+	}
+}
+
+func TestSlugify(t *testing.T) {
+	if got := Slugify("Refunds > 30 days: need Finance approval!"); got != "refunds-30-days-need-finance-approval" {
+		t.Fatalf("got %q", got)
+	}
+}

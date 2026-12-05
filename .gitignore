@@ -1,0 +1,4 @@
+/tm
+/dist/
+*.test
+.DS_Store

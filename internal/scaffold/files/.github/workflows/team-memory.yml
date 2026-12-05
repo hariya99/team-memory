@@ -1,0 +1,41 @@
+name: team-memory
+
+on:
+  pull_request:
+    paths: ["knowledge/**"]
+  push:
+    branches: [main]
+    paths: ["knowledge/**"]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays: flag lessons past their review date
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      # If the team-memory repository is private, add a repository secret
+      # TM_INSTALL_TOKEN (a fine-grained token with read access to it).
+      - name: Install tm
+        env:
+          GOPRIVATE: github.com/hariya99/team-memory
+          TOKEN: ${{ secrets.TM_INSTALL_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+          go install github.com/hariya99/team-memory/cmd/tm@latest
+      - name: Check lessons
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            tm lint --strict
+          else
+            tm lint
+          fi
