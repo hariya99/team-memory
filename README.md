@@ -183,7 +183,14 @@ go test ./...
 go vet ./...
 ```
 
-No dependencies outside the Go standard library. Layout:
+No dependencies outside the Go standard library.
+
+Every package, function, method and type, exported or not, needs a doc
+comment that starts with its name and says what it is for and how it
+behaves. Describe the code as it is now; change history belongs in commits.
+`go test ./...` enforces this (see `internal/doccheck`).
+
+Layout:
 
 ```
 cmd/tm/              CLI entry point
@@ -194,6 +201,7 @@ internal/lint/       note checks and secret detection
 internal/mcp/        MCP server over stdio
 internal/app/        operations shared by CLI and server
 internal/scaffold/   files installed by `tm init`
+internal/doccheck/   test that enforces the doc comment standard
 examples/            a demo knowledge folder
 ```
 
