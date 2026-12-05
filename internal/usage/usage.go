@@ -14,18 +14,21 @@ import (
 
 // Event is one line of the usage log.
 type Event struct {
-	Time    time.Time `json:"time"`
+	Time    time.Time `json:"time"` // set by Add when zero
 	Kind    string    `json:"kind"` // "hit", "read", "feedback"
-	NoteID  string    `json:"note"`
+	NoteID  string    `json:"note"` // scope-qualified, e.g. "project:billing/refunds"
 	Query   string    `json:"query,omitempty"`
-	Helpful *bool     `json:"helpful,omitempty"`
+	Helpful *bool     `json:"helpful,omitempty"` // only for feedback; nil means not rated
 	Comment string    `json:"comment,omitempty"`
 }
 
-// Log appends events to <dir>/usage.jsonl. A nil Log does nothing.
+// Log is an append-only usage log stored as JSON lines in <dir>/usage.jsonl.
+// A nil *Log is valid: Add does nothing and Stats returns nothing, which is
+// how tracking is turned off.
 type Log struct{ path string }
 
-// Open returns a log in dir, or nil if dir is empty.
+// Open returns the log kept in dir, or nil (tracking off) if dir is empty.
+// The file is created on the first Add, not here.
 func Open(dir string) *Log {
 	if dir == "" {
 		return nil
@@ -33,8 +36,8 @@ func Open(dir string) *Log {
 	return &Log{path: filepath.Join(dir, "usage.jsonl")}
 }
 
-// Add appends events; errors are ignored because usage tracking must never
-// break a search.
+// Add appends events to the log, timestamping any without a time. Errors are
+// ignored on purpose: usage tracking must never break a search or a read.
 func (l *Log) Add(events ...Event) {
 	if l == nil || len(events) == 0 {
 		return
@@ -59,14 +62,16 @@ func (l *Log) Add(events ...Event) {
 // Stat summarises one note's usage.
 type Stat struct {
 	NoteID    string
-	Hits      int
-	Reads     int
-	Helpful   int
-	Unhelpful int
-	LastUsed  time.Time
+	Hits      int       // times it appeared in search results
+	Reads     int       // times it was read in full
+	Helpful   int       // feedback saying it helped
+	Unhelpful int       // feedback saying it did not
+	LastUsed  time.Time // time of its latest event of any kind
 }
 
-// Stats reads the log and summarises it per note, most used first.
+// Stats reads the whole log and returns one Stat per note, most read first,
+// with ties broken by ID. Malformed lines are skipped, so a partly corrupted
+// log still gives useful numbers. A log that does not exist yet has no stats.
 func (l *Log) Stats() ([]Stat, error) {
 	if l == nil {
 		return nil, nil

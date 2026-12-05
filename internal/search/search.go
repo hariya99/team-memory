@@ -15,31 +15,43 @@ import (
 
 // Options narrow a search.
 type Options struct {
-	Query          string
-	Limit          int
-	Domain         string
-	Type           string
-	IncludeHistory bool // include superseded notes
+	Query          string // a description of the task, in plain words
+	Limit          int    // maximum results; 5 when zero
+	Domain         string // only this domain, ignoring case
+	Type           string // only this note type
+	IncludeHistory bool   // include superseded notes
 }
 
 // Result is one ranked note.
 type Result struct {
 	Note      *note.Note
-	Score     float64
+	Score     float64  // only meaningful for comparing results of one search
 	MatchedBy []string // "keyword", "semantic"
 	Shadows   []string // same lesson in a broader scope, hidden by this one
 }
 
-// Scope weights: narrower scopes win close calls.
+// scopeWeight lets narrower scopes win close calls: a personal note is more
+// specific to the person searching than an organization-wide one.
 var scopeWeight = map[string]float64{"personal": 1.15, "project": 1.0, "org": 0.9}
 
+// rrfK is the usual reciprocal-rank-fusion constant; larger values flatten
+// the difference between neighbouring ranks.
 const (
 	rrfK         = 60.0
 	keywordFloor = 0.3 // keep keyword matches scoring at least 30% of the best
 )
 
-// Run ranks notes for opts. emb may be nil. warn receives non-fatal problems,
-// such as an unreachable embeddings endpoint.
+// Run returns the notes that best match opts, best first.
+//
+// Narrower scopes hide notes with the same ID in broader ones, and drafts
+// are never returned. Superseded notes are left out unless
+// opts.IncludeHistory is set. Results are ranked by keyword relevance and,
+// when emb is not nil, by semantic similarity as well, with the two rankings
+// merged. Disputed notes rank a little lower than active ones.
+//
+// If the embeddings endpoint fails, Run reports the problem through warn (if
+// not nil) and falls back to keyword results, so search never fails because
+// of an optional service.
 func Run(notes []*note.Note, opts Options, emb *embed.Client, warn func(string)) []Result {
 	if opts.Limit <= 0 {
 		opts.Limit = 5
@@ -155,7 +167,8 @@ func resolveScopes(notes []*note.Note) ([]*note.Note, map[*note.Note][]string) {
 	return visible, shadows
 }
 
-// Visible returns the notes left after narrowest-wins resolution.
+// Visible returns the notes left after narrowest-wins resolution: for each ID,
+// only the note from the narrowest scope. notes must be in LoadAll's order.
 func Visible(notes []*note.Note) []*note.Note {
 	v, _ := resolveScopes(notes)
 	return v

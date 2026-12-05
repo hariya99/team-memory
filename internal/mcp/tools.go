@@ -11,8 +11,10 @@ import (
 )
 
 // A tool is one entry of tools/list and the code that answers tools/call.
-// To add a tool: write an argument struct (see schema.go for its tags),
-// a Server method that takes it, and an entry in toolset.
+//
+// To add a tool, write an argument struct (see schema.go for its tags), a
+// Server method that takes it, and an entry in toolset. The schema is
+// generated from the struct, so there is nothing else to keep in step.
 type tool struct {
 	name        string
 	description string
@@ -21,20 +23,26 @@ type tool struct {
 	handler     handler
 }
 
-// handler decodes a tool's arguments and runs it.
+// handler is what a tool needs from its implementation: the schema of its
+// arguments, and a way to decode those arguments and run.
 type handler interface {
 	schema() *objectSchema
 	call(s *Server, raw json.RawMessage) (string, error)
 }
 
-// typed adapts a Server method taking an argument struct A to a handler.
+// typed adapts a Server method that takes an argument struct A to the
+// handler interface, so that tool methods deal only in typed values and never
+// in raw JSON.
 type typed[A any] func(*Server, A) (string, error)
 
-// handle wraps a method expression such as (*Server).search.
+// handle returns the handler for a tool method, given as a method expression
+// such as (*Server).search. It exists so the type parameter is inferred.
 func handle[A any](f func(*Server, A) (string, error)) handler { return typed[A](f) }
 
+// schema derives the input schema from A.
 func (f typed[A]) schema() *objectSchema { return schemaFor(reflect.TypeFor[A]()) }
 
+// call decodes raw into an A, checking required arguments, and runs the method.
 func (f typed[A]) call(s *Server, raw json.RawMessage) (string, error) {
 	var args A
 	if err := decodeArgs(raw, f.schema(), &args); err != nil {
@@ -43,7 +51,9 @@ func (f typed[A]) call(s *Server, raw json.RawMessage) (string, error) {
 	return f(s, args)
 }
 
-// toolset lists every tool, in the order tools/list returns them.
+// toolset lists every tool, in the order tools/list returns them. The
+// descriptions are written for the model: they say when to call each tool,
+// not only what it does.
 var toolset = []tool{
 	{
 		name:        "search",
@@ -77,6 +87,7 @@ var toolset = []tool{
 	},
 }
 
+// findTool returns the tool called name, reporting whether there is one.
 func findTool(name string) (tool, bool) {
 	for _, t := range toolset {
 		if t.name == name {
@@ -86,6 +97,7 @@ func findTool(name string) (tool, bool) {
 	return tool{}, false
 }
 
+// searchArgs are the arguments of the search tool.
 type searchArgs struct {
 	Query          string `json:"query" required:"true" desc:"What you are working on, in a sentence"`
 	Limit          int    `json:"limit" desc:"Maximum results (default 5)"`
@@ -94,6 +106,8 @@ type searchArgs struct {
 	IncludeHistory bool   `json:"include_history" desc:"Include superseded lessons"`
 }
 
+// search finds lessons that apply to the task described in the query. A
+// whitespace-only query is refused, since it would match nothing useful.
 func (s *Server) search(a searchArgs) (string, error) {
 	if strings.TrimSpace(a.Query) == "" {
 		return "", errors.New("query is required")
@@ -102,25 +116,34 @@ func (s *Server) search(a searchArgs) (string, error) {
 	return app.FormatResults(a.Query, res), nil
 }
 
+// readArgs are the arguments of the read tool.
 type readArgs struct {
 	ID string `json:"id" required:"true" desc:"Note ID from search or map"`
 }
 
+// read returns one lesson in full; see app.App.Read for how IDs resolve.
 func (s *Server) read(a readArgs) (string, error) { return s.App.Read(a.ID) }
 
+// mapNotes lists every current lesson. It takes no arguments, and is not
+// called map because that is a Go keyword.
 func (s *Server) mapNotes(struct{}) (string, error) { return s.App.Map(false), nil }
 
+// feedbackArgs are the arguments of the feedback tool. Helpful is required
+// so that a missing rating is never recorded as "not helpful".
 type feedbackArgs struct {
 	ID      string `json:"id" required:"true" desc:"Note ID"`
 	Helpful bool   `json:"helpful" required:"true"`
 	Comment string `json:"comment" desc:"Optional: what was missing or wrong"`
 }
 
+// feedback records whether a lesson helped with the task at hand.
 func (s *Server) feedback(a feedbackArgs) (string, error) {
 	return s.App.Feedback(a.ID, a.Helpful, a.Comment), nil
 }
 
-// proposeArgs mirrors app.Proposal field for field, so one converts to the other.
+// proposeArgs are the arguments of the propose tool. They mirror
+// app.Proposal field for field, so one converts directly to the other and the
+// compiler reports any mismatch.
 type proposeArgs struct {
 	Scope        string   `json:"scope" enum:"proposeScope"`
 	Title        string   `json:"title" required:"true" desc:"Short, specific title stating the lesson"`
@@ -139,6 +162,8 @@ type proposeArgs struct {
 	ReviewMonths int      `json:"review_months" desc:"Months until it should be re-checked (default 6)"`
 }
 
+// propose writes a lesson the user has approved; see app.App.Propose for
+// the rules it enforces. It is only offered when the server is not read-only.
 func (s *Server) propose(a proposeArgs) (string, error) {
 	return s.App.Propose(app.Proposal(a), s.Now())
 }

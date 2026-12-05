@@ -14,9 +14,14 @@ import (
 	"strings"
 )
 
+// files holds the template tree copied into a project. The all: prefix keeps
+// dot-folders such as .claude and .github, which embed skips by default.
+//
 //go:embed all:files
 var files embed.FS
 
+// marker starts the CLAUDE.md section, so a second install can see that the
+// section is already there.
 const marker = "<!-- team-memory -->"
 
 // ClaudeSnippet is added to the project's CLAUDE.md.
@@ -33,6 +38,8 @@ This project keeps approved lessons from past sessions in ` + "`knowledge/`" + `
   Only record lessons the user approves.
 `
 
+// codeownersBlock routes knowledge/ changes to a reviewer. The handle is a
+// placeholder that the user is told to replace.
 const codeownersBlock = `
 # team-memory: lessons are reviewed by the people who own each domain.
 # Replace these with real handles or teams, one line per knowledge/<domain>/ folder.
@@ -40,9 +47,22 @@ const codeownersBlock = `
 # /knowledge/billing/  @finance-lead @billing-team
 `
 
+// hookCommand prints the knowledge map at session start. It exits cleanly
+// when tm is not installed, so teammates without tm are not shown an error.
 const hookCommand = "command -v tm >/dev/null 2>&1 && tm map --hook || true"
 
-// Install writes the scaffold into dir.
+// Install adds team-memory to the project in dir and reports what it did.
+//
+// Template files are copied only where nothing exists yet, unless force is
+// set. Configuration that projects already have (.mcp.json,
+// .claude/settings.json, CLAUDE.md and .github/CODEOWNERS) is merged instead:
+// the team-memory entries are added and everything else is kept. Each step is
+// skipped when its entry is already present, so running Install again is
+// safe.
+//
+// written lists created files and, with an " (updated)" suffix, merged ones;
+// skipped lists what was left alone. Both are filled in up to the point of
+// any error.
 func Install(dir string, force bool) (written, skipped []string, err error) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, nil, err
@@ -97,6 +117,9 @@ func Install(dir string, force bool) (written, skipped []string, err error) {
 	return
 }
 
+// readJSON reads a JSON object from path, treating a missing or empty file as
+// an empty object. Invalid JSON is an error that tells the user to add the
+// entries by hand, because rewriting such a file could lose their content.
 func readJSON(path string) (map[string]any, error) {
 	m := map[string]any{}
 	data, err := os.ReadFile(path)
@@ -115,6 +138,8 @@ func readJSON(path string) (map[string]any, error) {
 	return m, nil
 }
 
+// writeJSON writes m to path as two-space-indented JSON with a trailing
+// newline, creating parent folders as needed.
 func writeJSON(path string, m map[string]any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -130,6 +155,8 @@ func writeJSON(path string, m map[string]any) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
+// obj returns the object stored under key in m, creating it if it is missing
+// or not an object, so callers can add entries to nested settings.
 func obj(m map[string]any, key string) map[string]any {
 	if v, ok := m[key].(map[string]any); ok {
 		return v
@@ -139,7 +166,9 @@ func obj(m map[string]any, key string) map[string]any {
 	return v
 }
 
-// mergeMCP registers the server so Claude Code starts it for this project.
+// mergeMCP registers the team-memory server in .mcp.json so Claude Code
+// starts it for this project. It reports whether the file changed, and leaves
+// an existing team-memory entry untouched, in case the user customised it.
 func mergeMCP(path string) (bool, error) {
 	m, err := readJSON(path)
 	if err != nil {
@@ -153,7 +182,9 @@ func mergeMCP(path string) (bool, error) {
 	return true, writeJSON(path, m)
 }
 
-// mergeSettings adds the session-start hook that shows the knowledge map.
+// mergeSettings adds the SessionStart hook that shows the knowledge map to
+// .claude/settings.json, keeping any other hooks. It reports whether the file
+// changed; a hook that already runs `tm map --hook` counts as installed.
 func mergeSettings(path string) (bool, error) {
 	m, err := readJSON(path)
 	if err != nil {
@@ -181,6 +212,9 @@ func mergeSettings(path string) (bool, error) {
 	return true, writeJSON(path, m)
 }
 
+// appendClaudeMD appends the team-memory section to CLAUDE.md, creating the
+// file if needed, so agents know to search before working and to offer
+// /lesson afterwards. It reports whether the file changed.
 func appendClaudeMD(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -199,6 +233,9 @@ func appendClaudeMD(path string) (bool, error) {
 	return true, os.WriteFile(path, []byte(text+ClaudeSnippet), 0o644)
 }
 
+// appendCodeowners adds an owner rule for knowledge/ to CODEOWNERS, so new
+// lessons need review from the people who own them. A file that already
+// mentions /knowledge/ is left alone. It reports whether the file changed.
 func appendCodeowners(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {

@@ -7,9 +7,12 @@ import (
 	"unicode"
 )
 
-// stopwords are dropped from both notes and queries.
+// stopwords are dropped from both notes and queries: they appear in almost
+// every text, so matching on them would only add noise.
 var stopwords = map[string]bool{}
 
+// init fills stopwords from a word list that is easier to read and edit than
+// a map literal.
 func init() {
 	for _, w := range strings.Fields(`a an and are as at be by but for from has have how i if in into is it its
 		of on or our so that the their then there these this to was we were what when where which who why will with
@@ -19,8 +22,10 @@ func init() {
 	}
 }
 
-// Tokenize lower-cases, splits on anything that is not a letter or digit,
-// drops stopwords and applies a light suffix stemmer.
+// Tokenize turns text into search terms: it lower-cases s, splits it on
+// anything that is not a letter or digit, drops stopwords and one-character
+// words, and stems the rest, so that "Approved refunds" and "approving a
+// refund" share terms. Notes and queries must go through the same function.
 func Tokenize(s string) []string {
 	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
@@ -54,19 +59,25 @@ func stem(w string) string {
 	return w
 }
 
-// bm25 is a small in-memory Okapi BM25 index.
+// bm25 is a small in-memory Okapi BM25 index. It is rebuilt for every query,
+// which is cheap at the size of a team's knowledge base and means it can
+// never be stale.
 type bm25 struct {
 	docs   []map[string]float64 // term frequencies per document
-	lens   []float64
-	avgLen float64
-	df     map[string]int
+	lens   []float64            // length of each document, in terms
+	avgLen float64              // mean document length
+	df     map[string]int       // number of documents containing each term
 }
 
+// The standard BM25 parameters: K1 controls how quickly repeated terms stop
+// adding score, and B how much long documents are penalised.
 const (
 	bm25K1 = 1.2
 	bm25B  = 0.75
 )
 
+// newBM25 indexes one tokenized document per entry of texts. A document's
+// position in texts is its index in the results of rank.
 func newBM25(texts [][]string) *bm25 {
 	ix := &bm25{df: map[string]int{}}
 	total := 0.0
@@ -88,12 +99,14 @@ func newBM25(texts [][]string) *bm25 {
 	return ix
 }
 
+// scored pairs a document's index with its score in one ranking.
 type scored struct {
 	idx   int
 	score float64
 }
 
-// rank returns document indexes with a positive score, best first.
+// rank scores every document against the query terms and returns those that
+// match at least one term, best first. Repeated query terms count once.
 func (ix *bm25) rank(query []string) []scored {
 	n := float64(len(ix.docs))
 	seen := map[string]bool{}
@@ -127,7 +140,9 @@ func (ix *bm25) rank(query []string) []scored {
 	return out
 }
 
-// undouble turns "emitt" (from "emitting") back into "emit".
+// undouble removes a consonant that English doubles before a suffix, turning
+// "emitt" (from "emitting") back into "emit". It keeps the double letters
+// that belong to the word itself, such as the "ll" in "call".
 func undouble(w string) string {
 	n := len(w)
 	if n > 3 && w[n-1] == w[n-2] && !strings.ContainsRune("aeioulsz", rune(w[n-1])) {
