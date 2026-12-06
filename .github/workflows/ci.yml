@@ -31,7 +31,4 @@ jobs:
         env:
           TM_PROJECT_DIR: examples/acme-shop/knowledge
       - name: Check for known vulnerabilities
-        # Only on stable: the minimum job runs the exact .0 release, whose
-        # standard library lacks later patch fixes that releases are built with.
-        if: matrix.go == 'stable'
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

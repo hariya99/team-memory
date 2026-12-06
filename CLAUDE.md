@@ -16,8 +16,7 @@ go run golang.org/x/vuln/cmd/govulncheck@latest ./...   # known vulnerabilities
 ```
 
 CI (`.github/workflows/ci.yml`) runs exactly these, on both the minimum Go version in
-go.mod and the latest stable release (`govulncheck` on stable only). Run them all
-before committing.
+go.mod and the latest stable release. Run them all before committing.
 
 Try the CLI against the examples:
 
