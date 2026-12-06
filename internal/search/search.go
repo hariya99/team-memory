@@ -100,7 +100,7 @@ func Run(notes []*note.Note, opts Options, emb *embed.Client, warn func(string))
 
 	// Semantic leg, if configured.
 	if emb != nil {
-		if q, err := emb.Embed([]string{opts.Query}); err != nil {
+		if q, err := emb.EmbedQuery(opts.Query); err != nil {
 			if warn != nil {
 				warn("semantic search skipped: " + err.Error())
 			}
@@ -115,7 +115,7 @@ func Run(notes []*note.Note, opts Options, emb *embed.Client, warn func(string))
 					sem = nil
 					break
 				}
-				if s := embed.Cosine(q[0], v); s > 0.2 {
+				if s := embed.Cosine(q, v); s > 0.2 {
 					sem = append(sem, scored{i, s})
 				}
 			}

@@ -219,6 +219,13 @@ export TM_EMBED_MODEL=nomic-embed-text   # the default
 export TM_EMBED_KEY=...                  # only if the endpoint needs one
 ```
 
+Some models, `nomic-embed-text` among them, are trained to see a task prefix such
+as `search_query: ` or `search_document: ` before the text, and retrieve better
+with it. team-memory adds the right prefixes for the models it knows
+(`nomic-embed-text`, `mxbai-embed-large`) and none for others. For another model
+that expects prefixes, set `TM_EMBED_QUERY_PREFIX` and `TM_EMBED_DOC_PREFIX` once,
+next to `TM_EMBED_MODEL`.
+
 Lesson text is sent to that endpoint, so choose one approved for your data.
 Results are cached locally and recomputed only when a lesson changes. If the
 endpoint is unreachable, search falls back to keywords and says so.
