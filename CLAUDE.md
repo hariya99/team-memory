@@ -32,7 +32,9 @@ TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm search "duplicate we
 - **Go 1.26 is the minimum** (go.mod): the oldest release the Go team still supports.
   Don't use language or library features newer than that. When Go stops supporting
   it (a new major release comes out about every six months), raise the minimum to the
-  next one in its own pull request.
+  next one in its own pull request. The `go` line keeps the `.0` release; the
+  `toolchain` line names the latest patch release of that version, so source builds
+  get its security fixes without excluding anyone. Raise it when Go publishes a patch.
 - **Never write to stdout from code reachable by `tm serve`.** Stdout carries the
   MCP protocol; anything else corrupts it. Report problems through `App.Warn`,
   which writes to stderr.
