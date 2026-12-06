@@ -12,6 +12,7 @@ go test ./...                 # includes the doc comment check (internal/docchec
 go vet ./...
 gofmt -l .                    # must print nothing
 TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm lint
+go run golang.org/x/vuln/cmd/govulncheck@latest ./...   # known vulnerabilities
 ```
 
 CI (`.github/workflows/ci.yml`) runs exactly these. Run them all before committing.
@@ -24,9 +25,8 @@ TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm search "duplicate we
 
 ## Hard rules
 
-- **Standard library only.** Never add a module dependency; go.mod has no `require`
-  block on purpose. Write the small thing yourself (the YAML subset in `note`, the
-  JSON schema generator in `mcp` and BM25 in `search` all exist for this reason).
+- **Dependencies only by the policy below.** Prefer the standard library; add a
+  module only when it meets every point of the dependency policy.
 - **Go 1.22 is the minimum** (go.mod). Don't use newer language or library features,
   such as range-over-func iterators (1.23).
 - **Never write to stdout from code reachable by `tm serve`.** Stdout carries the
@@ -36,6 +36,26 @@ TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm search "duplicate we
   lesson goes through a human-reviewed pull request. Keep it that way.
 - **Usage tracking never fails an operation.** `usage.Log` swallows errors, and a nil
   `*Log` or nil `*embed.Client` means the feature is off. Keep both nil-safe.
+
+## Dependency policy
+
+tm runs on every developer's machine, in agent sessions and in CI, and reads their
+code, so every dependency is code they must trust. The standard library is the
+default. A module dependency is allowed only when all of these hold:
+
+1. **It solves a real problem.** The standard library can't do it reasonably, and
+   writing it ourselves would be a correctness or maintenance risk: a protocol that
+   keeps changing, a format users write by hand, security-critical rules. Small,
+   stable code (BM25, the schema generator) stays ours.
+2. **Pure Go, no cgo.** tm stays one static binary that cross-compiles everywhere.
+3. **Works with Go 1.22**, the minimum in go.mod. Check the module's own go.mod.
+4. **Widely used and maintained**: recent releases, issues answered, not archived.
+5. **License compatible with MIT** (MIT, BSD, Apache-2.0 or similar).
+6. **Few transitive dependencies.** Check `go mod graph` before and after adding it.
+
+Add each dependency in its own pull request, saying which problem it solves and why
+writing it ourselves is worse. `govulncheck` in CI checks for known
+vulnerabilities, and Dependabot proposes updates.
 
 ## Documentation standard
 

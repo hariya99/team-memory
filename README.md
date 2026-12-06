@@ -281,8 +281,9 @@ export TM_PROJECT_DIR=examples/acme-shop/knowledge
 
 ## Contributing
 
-The project uses only the Go standard library. Run `go test ./...` and
-`go vet ./...` before opening a pull request. [CLAUDE.md](CLAUDE.md) describes the
+The project prefers the Go standard library and adds a dependency only under the
+policy in CLAUDE.md: pure Go, maintained, and solving a problem worth not solving
+ourselves. Run `go test ./...` and `go vet ./...` before opening a pull request. [CLAUDE.md](CLAUDE.md) describes the
 code layout, conventions and documentation standard, for people and agents alike.
 
 ## License
