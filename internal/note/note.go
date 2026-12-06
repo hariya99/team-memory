@@ -1,12 +1,13 @@
-// Package note parses and writes lesson notes: Markdown files with a small
-// YAML-style front matter header.
+// Package note parses and writes lesson notes: Markdown files with a YAML
+// front matter header.
 //
-// Only the subset of YAML that notes need is supported, so the project has no
-// dependencies: `key: value` scalars and inline lists like `[a, b, "c d"]`.
+// Parsing uses a full YAML parser, because people write front matter by hand
+// and copy it from elsewhere: block lists, multi-line strings and escapes all
+// work. Rendering is done here, field by field, so that files tm writes keep
+// one stable layout and produce small diffs.
 package note
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Allowed values for the enumerated fields. Lint, propose and the MCP tool
@@ -48,7 +51,7 @@ type Note struct {
 	SupersededBy string
 	Evidence     []string
 
-	Fields map[string]string // every raw front matter value, including unknown keys
+	Fields map[string]string // every front matter value as text (see textValue), including unknown keys
 	Body   string
 }
 
@@ -76,11 +79,12 @@ func (n *Note) Summary() string {
 	return s
 }
 
-// Parse reads a note from the contents of a file: a front matter block
+// Parse reads a note from the contents of a file: a YAML front matter block
 // between "---" lines, then a Markdown body. It accepts CRLF line endings,
-// blank lines, "#" comments and unknown keys, and fails only on structure it
-// cannot read. Parse does not validate values; that is lint's job. ID, Path
-// and Scope are left for Load to fill in.
+// comments and unknown keys. It fails when the front matter is not valid
+// YAML, is not a mapping of keys to values, or repeats a key; errors give
+// the line number in the file. Parse does not validate values;
+// that is lint's job. ID, Path and Scope are left for Load to fill in.
 func Parse(data []byte) (*Note, error) {
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	text := string(data)
@@ -96,36 +100,43 @@ func Parse(data []byte) (*Note, error) {
 	body := strings.TrimPrefix(rest[end+4:], "\n")
 
 	n := &Note{Fields: map[string]string{}, Body: strings.TrimSpace(body)}
-	sc := bufio.NewScanner(strings.NewReader(header))
-	line := 0
-	for sc.Scan() {
-		line++
-		raw := sc.Text()
-		if strings.TrimSpace(raw) == "" || strings.HasPrefix(strings.TrimSpace(raw), "#") {
-			continue
+	// The leading newline stands for the opening "---" line, so that line
+	// numbers in errors are line numbers in the file.
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("\n"+header), &doc); err != nil {
+		return nil, fmt.Errorf(`front matter is not valid YAML (values with ": " or a leading "@" need quotes, as in owner: "@priya"): %w`, err)
+	}
+	lists := map[string][]string{}
+	if len(doc.Content) > 0 {
+		m := resolve(doc.Content[0])
+		if m.Kind != yaml.MappingNode {
+			return nil, errors.New("front matter must be 'key: value' lines")
 		}
-		k, v, ok := strings.Cut(raw, ":")
-		if !ok {
-			return nil, fmt.Errorf("front matter line %d: expected 'key: value'", line)
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k, v := m.Content[i].Value, resolve(m.Content[i+1])
+			if _, dup := n.Fields[k]; dup {
+				return nil, fmt.Errorf("line %d: key %q appears twice", m.Content[i].Line, k)
+			}
+			n.Fields[k] = textValue(v)
+			lists[k] = listValue(v)
 		}
-		n.Fields[strings.TrimSpace(k)] = stripComment(strings.TrimSpace(v))
 	}
 
 	f := n.Fields
-	n.Title = unquote(f["title"])
-	n.Type = unquote(f["type"])
-	n.Status = unquote(f["status"])
-	n.Domain = unquote(f["domain"])
-	n.Tags = parseList(f["tags"])
-	n.When = unquote(f["when"])
-	n.Owner = unquote(f["owner"])
-	n.Author = unquote(f["author"])
-	n.ApprovedBy = unquote(f["approved_by"])
-	n.Created = unquote(f["created"])
-	n.ReviewBy = unquote(f["review_by"])
-	n.SupersededBy = unquote(f["superseded_by"])
-	n.Evidence = parseList(f["evidence"])
-	if s := unquote(f["scope"]); s != "" {
+	n.Title = f["title"]
+	n.Type = f["type"]
+	n.Status = f["status"]
+	n.Domain = f["domain"]
+	n.Tags = lists["tags"]
+	n.When = f["when"]
+	n.Owner = f["owner"]
+	n.Author = f["author"]
+	n.ApprovedBy = f["approved_by"]
+	n.Created = f["created"]
+	n.ReviewBy = f["review_by"]
+	n.SupersededBy = f["superseded_by"]
+	n.Evidence = lists["evidence"]
+	if s := f["scope"]; s != "" {
 		n.Scope = s
 	}
 	return n, nil
@@ -184,7 +195,7 @@ func Load(root, scope string) ([]*Note, []error) {
 
 // Render returns the file contents for a note. Fields always appear in the
 // same order, and empty ones are left out, so that rewriting a note produces
-// a small, reviewable diff. Values are quoted only where Parse needs it.
+// a small, reviewable diff. Values are quoted only where YAML needs it.
 func Render(n *Note) string {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -237,81 +248,114 @@ func Slugify(s string) string {
 	return out
 }
 
-// stripComment removes a trailing " # comment" from a front matter value,
-// leaving a "#" inside quotes or inside a word (as in "C#") alone.
-func stripComment(s string) string {
-	var q rune
-	for i, r := range s {
-		switch {
-		case q != 0 && r == q:
-			q = 0
-		case q == 0 && (r == '"' || r == '\''):
-			q = r
-		case q == 0 && r == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
-			return strings.TrimSpace(s[:i])
+// resolve follows a YAML alias to the node it refers to, so that values
+// written with anchors ("&x" and "*x") read like any other value.
+func resolve(v *yaml.Node) *yaml.Node {
+	for v.Kind == yaml.AliasNode && v.Alias != nil {
+		v = v.Alias
+	}
+	return v
+}
+
+// textValue returns a front matter value as one string: a scalar as written,
+// with quotes and escapes removed and without YAML's type conversion (so
+// "2026-11-20" and "yes" stay text); null as ""; a list as its items joined
+// with ", "; and a nested mapping as "".
+func textValue(v *yaml.Node) string {
+	switch v.Kind {
+	case yaml.ScalarNode:
+		if v.Tag == "!!null" {
+			return ""
 		}
+		return strings.TrimSpace(v.Value)
+	case yaml.SequenceNode:
+		return strings.Join(listValue(v), ", ")
 	}
-	return s
+	return ""
 }
 
-// unquote removes one pair of matching single or double quotes around s.
-func unquote(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && (s[0] == '"' && s[len(s)-1] == '"' || s[0] == '\'' && s[len(s)-1] == '\'') {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
-// quote wraps s in double quotes when it contains characters that Parse
-// would otherwise read as YAML syntax, such as ":" or a leading "@". Double
-// quotes inside s become single quotes, since there is no escape syntax.
-func quote(s string) string {
-	if s == "" {
-		return ""
-	}
-	if strings.ContainsAny(s, ":#[]{},\"'") || strings.HasPrefix(s, "@") || strings.HasPrefix(s, "-") {
-		return `"` + strings.ReplaceAll(s, `"`, `'`) + `"`
-	}
-	return s
-}
-
-// parseList reads an inline list such as `[a, "b, c", d]`, respecting quotes
-// around items that contain commas. A bare value without brackets is read as
-// a comma-separated list, and empty items are dropped.
-func parseList(s string) []string {
-	s = strings.TrimSpace(s)
-	if s == "" || s == "[]" {
-		return nil
-	}
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
-		s = s[1 : len(s)-1]
-	}
+// listValue returns a front matter value as a list. A YAML list, inline
+// ("[a, b]") or one item per line ("- a"), gives its items. A plain value is
+// read as comma-separated, so "tags: a, b" works too. Empty items, null and
+// nested mappings are dropped.
+func listValue(v *yaml.Node) []string {
 	var out []string
-	var cur strings.Builder
-	var q rune
-	for _, r := range s {
-		switch {
-		case q != 0 && r == q:
-			q = 0
-		case q == 0 && (r == '"' || r == '\''):
-			q = r
-		case q == 0 && r == ',':
-			if v := strings.TrimSpace(cur.String()); v != "" {
-				out = append(out, v)
-			}
-			cur.Reset()
-		default:
-			cur.WriteRune(r)
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
 		}
 	}
-	if v := strings.TrimSpace(cur.String()); v != "" {
-		out = append(out, v)
+	switch v.Kind {
+	case yaml.ScalarNode:
+		if v.Tag != "!!null" {
+			for _, s := range strings.Split(v.Value, ",") {
+				add(s)
+			}
+		}
+	case yaml.SequenceNode:
+		for _, item := range v.Content {
+			if item = resolve(item); item.Kind == yaml.ScalarNode && item.Tag != "!!null" {
+				add(item.Value)
+			}
+		}
 	}
 	return out
 }
 
-// renderList writes xs as an inline list that parseList reads back unchanged.
+// quote returns s as a YAML scalar that reads back as exactly s, also inside
+// an inline list. Text that YAML could misread (":", "#", brackets, commas,
+// quotes, backslashes, a leading indicator such as "@" or "-", surrounding
+// spaces, line breaks) is double-quoted with escapes; other text is left
+// plain so that files stay easy to read.
+func quote(s string) string {
+	if s == "" || plain(s) {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// plain reports whether s can be written as a YAML plain scalar inside an
+// inline list and read back unchanged: no surrounding spaces, no character
+// with meaning in YAML, no leading indicator character, and not a spelling
+// of null, which Parse reads as "".
+func plain(s string) bool {
+	if strings.TrimSpace(s) != s || strings.ContainsAny(s, ":#[]{},\"'\\") {
+		return false
+	}
+	switch s {
+	case "~", "null", "Null", "NULL":
+		return false
+	}
+	if strings.ContainsAny(s[:1], "-?!&*|>%@`") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// renderList writes xs as an inline list that Parse reads back unchanged.
 func renderList(xs []string) string {
 	if len(xs) == 0 {
 		return ""

@@ -114,3 +114,22 @@ func TestPersonalDraftsAndSupersede(t *testing.T) {
 		t.Fatalf("map:\n%s", m)
 	}
 }
+
+// TestMarkSupersededEditsOnlyTopLevelKeys checks that markSuperseded changes
+// the top-level status and superseded_by lines, leaves an indented line
+// inside a multi-line value alone, and keeps the rest of the file as written.
+func TestMarkSupersededEditsOnlyTopLevelKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.md")
+	src := "---\ntitle: Old rule  # keep this comment\nwhen: >\n  status: of the order is pending\nstatus: active\n---\n\nBody\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := markSuperseded(path, "billing/new-rule"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	want := "---\ntitle: Old rule  # keep this comment\nwhen: >\n  status: of the order is pending\nstatus: superseded\nsuperseded_by: billing/new-rule\n---\n\nBody\n"
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
