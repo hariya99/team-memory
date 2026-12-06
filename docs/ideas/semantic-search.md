@@ -15,7 +15,7 @@ anything external.
 
 | # | Idea | Effort | Status | Depends on |
 |---|---|---|---|---|
-| 1 | Task prefixes for models that expect them | Small | In review | — |
+| 1 | Task prefixes for models that expect them | Small | In review (#5) | — |
 | 2 | Measure prefix impact with the real model | Small | Proposed | 1 |
 | 3 | Document the Ollama quick start | Small | Proposed | — |
 | 4 | Extend the prefix table to more models | Small | Proposed | 1 |
@@ -28,7 +28,7 @@ Suggested order: 1 → 2 → 3, then decide on 5 and stop or continue to 6.
 
 ## 1. Task prefixes for models that expect them
 
-Status: in review, branch `embed/task-prefixes`.
+Status: in review, pull request #5 (branch `embed/task-prefixes`).
 
 `nomic-embed-text` is trained to see `search_query: ` before queries and
 `search_document: ` before documents. tm sent raw text. The branch adds a
