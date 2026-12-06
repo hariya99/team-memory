@@ -360,7 +360,9 @@ func at(h string) string {
 // markSuperseded marks the note at path as replaced by newID. It edits only
 // the status and superseded_by lines (adding them if absent) and leaves the
 // rest of the file exactly as its author wrote it, so the change reviews as a
-// two-line diff.
+// two-line diff. Only top-level keys match: an indented line inside a
+// multi-line value is never taken for a key. The file is left untouched if
+// the edited note would no longer parse.
 func markSuperseded(path, newID string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -378,7 +380,7 @@ func markSuperseded(path, newID string) error {
 	lines := strings.Split(header, "\n")
 	set := func(key, val string) {
 		for i, l := range lines {
-			if k, _, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == key {
+			if k, _, ok := strings.Cut(l, ":"); ok && strings.TrimRight(k, " \t") == key {
 				lines[i] = key + ": " + val
 				return
 			}
@@ -387,7 +389,11 @@ func markSuperseded(path, newID string) error {
 	}
 	set("status", "superseded")
 	set("superseded_by", newID)
-	return os.WriteFile(path, []byte("---\n"+strings.Join(lines, "\n")+rest), 0o644)
+	out := []byte("---\n" + strings.Join(lines, "\n") + rest)
+	if _, err := note.Parse(out); err != nil {
+		return fmt.Errorf("marking as superseded would break the note: %w", err)
+	}
+	return os.WriteFile(path, out, 0o644)
 }
 
 // Feedback records in the usage log whether a note helped with a task, with
