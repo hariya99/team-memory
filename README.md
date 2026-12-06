@@ -112,7 +112,7 @@ lesson of each type, including a decision that was later replaced.
 
 ### 1. Install the `tm` command
 
-Requires Go 1.22 or newer.
+Requires Go 1.26 or newer.
 
 ```sh
 go install github.com/hariya99/team-memory/cmd/tm@latest
