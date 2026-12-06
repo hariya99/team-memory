@@ -121,6 +121,16 @@ func isToolError(t *testing.T, m map[string]any) bool {
 	return result(t, m)["isError"] == true
 }
 
+// protocolError returns the JSON-RPC error code of a response, or 0 if it
+// has no error.
+func protocolError(m map[string]any) int {
+	e, ok := m["error"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	return int(e["code"].(float64))
+}
+
 // toolNames returns the names in a tools/list response, in order.
 func toolNames(t *testing.T, m map[string]any) []string {
 	t.Helper()
@@ -163,7 +173,7 @@ func TestProtocol(t *testing.T) {
 	if !isToolError(t, rs["5"]) {
 		t.Errorf("missing note should be a tool error: %v", rs["5"])
 	}
-	if rs["6"]["error"].(map[string]any)["code"].(float64) != -32601 {
+	if protocolError(rs["6"]) != -32601 {
 		t.Errorf("unknown method: %v", rs["6"])
 	}
 	result(t, rs["7"])
@@ -203,8 +213,8 @@ func TestReadOnlyLeavesOutPropose(t *testing.T) {
 			t.Fatal("propose listed in read-only mode")
 		}
 	}
-	if rs["2"]["error"] == nil && !isToolError(t, rs["2"]) {
-		t.Fatalf("propose should fail in read-only mode: %v", rs["2"])
+	if protocolError(rs["2"]) != -32602 {
+		t.Fatalf("propose should be an unknown tool in read-only mode: %v", rs["2"])
 	}
 }
 
@@ -218,10 +228,15 @@ func TestArgumentValidation(t *testing.T) {
 		call(6, "map", `{}`),
 		call(7, "nope", `{}`),
 	)
-	for _, id := range []string{"1", "2", "4", "7"} {
-		if rs[id]["error"] == nil && !isToolError(t, rs[id]) {
-			t.Errorf("call %s should fail: %v", id, rs[id])
+	// Invalid arguments are tool errors, which the model reads and corrects;
+	// an unknown tool is a protocol error.
+	for _, id := range []string{"1", "2", "4"} {
+		if !isToolError(t, rs[id]) || !strings.Contains(text(t, rs[id]), "validating") {
+			t.Errorf("call %s should fail validation: %v", id, rs[id])
 		}
+	}
+	if protocolError(rs["7"]) != -32602 {
+		t.Errorf("unknown tool: %v", rs["7"])
 	}
 	if !isToolError(t, rs["3"]) || !strings.Contains(text(t, rs["3"]), "query is required") {
 		t.Errorf("blank query: %v", rs["3"])
