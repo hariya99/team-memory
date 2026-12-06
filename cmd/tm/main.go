@@ -37,6 +37,9 @@ Environment:
                    Unset = keyword search only.
   TM_EMBED_MODEL   embedding model (default nomic-embed-text)
   TM_EMBED_KEY     API key for the endpoint, if it needs one
+  TM_EMBED_QUERY_PREFIX, TM_EMBED_DOC_PREFIX
+                   task prefixes for queries and lessons (default chosen by model;
+                   search_query: / search_document: for nomic-embed-text)
   TM_ORG_DIR       checkout of an organization-wide knowledge repo (optional)
   TM_PERSONAL_DIR  personal notes (default ~/.team-memory/personal)
   TM_PROJECT_DIR   project notes (default <repo>/knowledge)

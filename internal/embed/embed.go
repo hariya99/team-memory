@@ -6,6 +6,8 @@ package embed
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,12 @@ type Client struct {
 	Model string // e.g. nomic-embed-text
 	Key   string // API key; empty for Ollama
 
+	// QueryPrefix and DocPrefix are prepended to search queries and to note
+	// text before embedding. Some models are trained with such task prefixes
+	// and retrieve better when given them; for other models both are empty.
+	QueryPrefix string
+	DocPrefix   string
+
 	CachePath string // JSON file of cached vectors; empty disables the disk cache
 	http      *http.Client
 	mu        sync.Mutex
@@ -33,8 +41,33 @@ type Client struct {
 	dirty     bool
 }
 
+// taskPrefixes lists models trained with task prefixes, as the query and
+// document prefix their authors recommend. A model matches when its name
+// contains the entry's model, case ignored, so Ollama tags such as
+// "nomic-embed-text:latest" and repository names such as
+// "nomic-ai/nomic-embed-text-v1.5" match too.
+var taskPrefixes = []struct{ model, query, doc string }{
+	{"nomic-embed-text", "search_query: ", "search_document: "},
+	{"mxbai-embed-large", "Represent this sentence for searching relevant passages: ", ""},
+}
+
+// prefixesFor returns the query and document prefixes for model from
+// taskPrefixes, or two empty strings for a model not listed there.
+func prefixesFor(model string) (query, doc string) {
+	m := strings.ToLower(model)
+	for _, p := range taskPrefixes {
+		if strings.Contains(m, p.model) {
+			return p.query, p.doc
+		}
+	}
+	return "", ""
+}
+
 // FromEnv returns a client configured by TM_EMBED_URL, TM_EMBED_MODEL and
-// TM_EMBED_KEY, or nil when TM_EMBED_URL is unset.
+// TM_EMBED_KEY, or nil when TM_EMBED_URL is unset. Task prefixes default to
+// those in taskPrefixes for the model; TM_EMBED_QUERY_PREFIX and
+// TM_EMBED_DOC_PREFIX replace them when set, and setting one to the empty
+// string turns that prefix off.
 func FromEnv(cacheDir string) *Client {
 	url := strings.TrimRight(os.Getenv("TM_EMBED_URL"), "/")
 	if url == "" {
@@ -50,8 +83,15 @@ func FromEnv(cacheDir string) *Client {
 		Key:   os.Getenv("TM_EMBED_KEY"),
 		http:  &http.Client{Timeout: 20 * time.Second},
 	}
+	c.QueryPrefix, c.DocPrefix = prefixesFor(model)
+	if v, ok := os.LookupEnv("TM_EMBED_QUERY_PREFIX"); ok {
+		c.QueryPrefix = v
+	}
+	if v, ok := os.LookupEnv("TM_EMBED_DOC_PREFIX"); ok {
+		c.DocPrefix = v
+	}
 	if cacheDir != "" {
-		c.CachePath = filepath.Join(cacheDir, "embeddings-"+safe(model)+".json")
+		c.CachePath = filepath.Join(cacheDir, cacheName(model, c.DocPrefix))
 	}
 	c.load()
 	return c
@@ -67,6 +107,20 @@ func safe(s string) string {
 		}
 		return '_'
 	}, s)
+}
+
+// cacheName returns the cache file name for model and document prefix. Note
+// vectors depend on both, so each pair gets its own file: changing either one
+// starts a fresh cache instead of mixing incompatible vectors. Without a
+// prefix the name holds only the model, so models that take no prefix keep
+// one stable file name.
+func cacheName(model, docPrefix string) string {
+	name := "embeddings-" + safe(model)
+	if docPrefix != "" {
+		sum := sha256.Sum256([]byte(docPrefix))
+		name += "-" + hex.EncodeToString(sum[:4])
+	}
+	return name + ".json"
 }
 
 // load reads the disk cache. A missing or corrupt cache file starts an empty
@@ -101,9 +155,10 @@ func (c *Client) Save() error {
 	return os.WriteFile(c.CachePath, data, 0o644)
 }
 
-// Cached returns the vector stored under key, embedding text and storing the
-// result if there is none yet. key should identify the content of text, such
-// as note.Note.Hash, so that editing a note gives it a fresh vector.
+// Cached returns the vector stored under key, embedding DocPrefix followed by
+// text and storing the result if there is none yet. key should identify the
+// content of text, such as note.Note.Hash, so that editing a note gives it a
+// fresh vector.
 func (c *Client) Cached(key, text string) ([]float32, error) {
 	c.mu.Lock()
 	v, ok := c.cache[key]
@@ -111,7 +166,7 @@ func (c *Client) Cached(key, text string) ([]float32, error) {
 	if ok {
 		return v, nil
 	}
-	vs, err := c.Embed([]string{text})
+	vs, err := c.Embed([]string{c.DocPrefix + text})
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +177,19 @@ func (c *Client) Cached(key, text string) ([]float32, error) {
 	return vs[0], nil
 }
 
+// EmbedQuery returns the vector for a search query, embedding QueryPrefix
+// followed by query. Query vectors are not cached: queries rarely repeat.
+func (c *Client) EmbedQuery(query string) ([]float32, error) {
+	vs, err := c.Embed([]string{c.QueryPrefix + query})
+	if err != nil {
+		return nil, err
+	}
+	return vs[0], nil
+}
+
 // Embed returns one vector per text, in the same order, by calling the
-// endpoint's /embeddings route. It fails on any non-200 response or if the
+// endpoint's /embeddings route. Texts are sent exactly as given, without
+// prefixes. It fails on any non-200 response or if the
 // endpoint returns a different number of vectors than texts sent.
 func (c *Client) Embed(texts []string) ([][]float32, error) {
 	body, _ := json.Marshal(map[string]any{"model": c.Model, "input": texts})
