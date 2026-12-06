@@ -23,3 +23,5 @@ jobs:
         run: go run ./cmd/tm lint
         env:
           TM_PROJECT_DIR: examples/acme-shop/knowledge
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
