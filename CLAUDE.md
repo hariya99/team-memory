@@ -15,7 +15,9 @@ TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm lint
 go run golang.org/x/vuln/cmd/govulncheck@latest ./...   # known vulnerabilities
 ```
 
-CI (`.github/workflows/ci.yml`) runs exactly these. Run them all before committing.
+CI (`.github/workflows/ci.yml`) runs exactly these, on both the minimum Go version in
+go.mod and the latest stable release (`govulncheck` on stable only). Run them all
+before committing.
 
 Try the CLI against the examples:
 
@@ -27,8 +29,10 @@ TM_PROJECT_DIR=examples/acme-shop/knowledge go run ./cmd/tm search "duplicate we
 
 - **Dependencies only by the policy below.** Prefer the standard library; add a
   module only when it meets every point of the dependency policy.
-- **Go 1.22 is the minimum** (go.mod). Don't use newer language or library features,
-  such as range-over-func iterators (1.23).
+- **Go 1.26 is the minimum** (go.mod): the oldest release the Go team still supports.
+  Don't use language or library features newer than that. When Go stops supporting
+  it (a new major release comes out about every six months), raise the minimum to the
+  next one in its own pull request.
 - **Never write to stdout from code reachable by `tm serve`.** Stdout carries the
   MCP protocol; anything else corrupts it. Report problems through `App.Warn`,
   which writes to stderr.
@@ -48,7 +52,7 @@ default. A module dependency is allowed only when all of these hold:
    keeps changing, a format users write by hand, security-critical rules. Small,
    stable code (BM25, the schema generator) stays ours.
 2. **Pure Go, no cgo.** tm stays one static binary that cross-compiles everywhere.
-3. **Works with Go 1.22**, the minimum in go.mod. Check the module's own go.mod.
+3. **Works with tm's minimum Go version** (go.mod). Check the module's own go.mod.
 4. **Widely used and maintained**: recent releases, issues answered, not archived.
 5. **License compatible with MIT** (MIT, BSD, Apache-2.0 or similar).
 6. **Few transitive dependencies.** Check `go mod graph` before and after adding it.

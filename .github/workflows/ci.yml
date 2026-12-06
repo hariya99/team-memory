@@ -11,11 +11,18 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The minimum in go.mod catches use of newer library features;
+        # stable catches problems with the release most people run.
+        go: [minimum, stable]
+    name: test (go ${{ matrix.go }})
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: stable
+          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
+          go-version-file: ${{ matrix.go == 'minimum' && 'go.mod' || '' }}
       - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
       - run: go test ./...
@@ -24,4 +31,7 @@ jobs:
         env:
           TM_PROJECT_DIR: examples/acme-shop/knowledge
       - name: Check for known vulnerabilities
+        # Only on stable: the minimum job runs the exact .0 release, whose
+        # standard library lacks later patch fixes that releases are built with.
+        if: matrix.go == 'stable'
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
