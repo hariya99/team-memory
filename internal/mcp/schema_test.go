@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/hariya99/team-memory/internal/note"
 )
 
-// Every tool's argument struct must produce a valid schema. schemaFor
-// panics on a bad tag, so this fails when a new tool is declared wrongly.
+// Every tool's argument struct must produce a valid schema. inputSchema
+// panics on a bad type or enum key, so building each tool's registration
+// fails the test when a new tool is declared wrongly.
 func TestToolsetSchemas(t *testing.T) {
 	seen := map[string]bool{}
 	for _, tl := range toolset {
@@ -22,80 +22,38 @@ func TestToolsetSchemas(t *testing.T) {
 		if tl.description == "" {
 			t.Errorf("%s: missing description", tl.name)
 		}
-		s := tl.handler.schema()
-		for _, r := range s.Required {
-			if _, ok := s.Properties[r]; !ok {
-				t.Errorf("%s: required %q is not a property", tl.name, r)
-			}
-		}
 	}
+	(&Server{}).newSDKServer()
 }
 
-func TestSchemaFor(t *testing.T) {
+func TestInputSchema(t *testing.T) {
 	type args struct {
-		Name   string   `json:"name" required:"true" desc:"who"`
-		Count  int      `json:"count"`
-		On     bool     `json:"on"`
-		Tags   []string `json:"tags"`
-		Kind   string   `json:"kind" enum:"noteType"`
+		Name   string   `json:"name" jsonschema:"who"`
+		Count  int      `json:"count,omitempty"`
+		On     bool     `json:"on,omitempty"`
+		Tags   []string `json:"tags,omitempty"`
+		Kind   string   `json:"kind,omitempty" enum:"noteType"`
 		hidden string
 	}
-	got := schemaFor(reflect.TypeFor[args]())
-	want := &objectSchema{
-		Type: "object",
-		Properties: map[string]*propSchema{
-			"name":  {Type: "string", Description: "who"},
-			"count": {Type: "integer"},
-			"on":    {Type: "boolean"},
-			"tags":  {Type: "array", Items: &propSchema{Type: "string"}},
-			"kind":  {Type: "string", Enum: note.Types},
-		},
-		Required: []string{"name"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		g, _ := json.Marshal(got)
-		w, _ := json.Marshal(want)
-		t.Fatalf("schema mismatch\n got %s\nwant %s", g, w)
+	raw, _ := json.Marshal(inputSchema[args]())
+	want := `{"type":"object","required":["name"],"properties":{"name":{"type":"string","description":"who"},"count":{"type":"integer"},"on":{"type":"boolean"},"tags":{"type":["null","array"],"items":{"type":"string"}},"kind":{"type":"string","enum":["business-rule","decision","gotcha","playbook","reference"]}}}`
+	var got, exp any
+	json.Unmarshal(raw, &got)
+	json.Unmarshal([]byte(want), &exp)
+	if !reflect.DeepEqual(got, exp) {
+		t.Fatalf("schema mismatch\n got %s\nwant %s", raw, want)
 	}
 }
 
-func TestSchemaForRejectsBadTags(t *testing.T) {
-	cases := map[string]any{
-		"no json tag": struct{ A string }{},
-		"unknown enum": struct {
-			A string `json:"a" enum:"nope"`
-		}{},
-		"unsupported type": struct {
-			A float64 `json:"a"`
-		}{},
-	}
-	for name, v := range cases {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatal("expected a panic")
-				}
-			}()
-			schemaFor(reflect.TypeOf(v))
-		})
-	}
-}
-
-func TestDecodeArgs(t *testing.T) {
-	s := schemaFor(reflect.TypeFor[feedbackArgs]())
-	var a feedbackArgs
-	for raw, wantErr := range map[string]string{
-		`{"id":"x","helpful":false}`: "",
-		`{"id":"x"}`:                 "helpful is required",
-		`{"id":null,"helpful":true}`: "id is required",
-		``:                           "id is required",
-		`[1]`:                        "must be a JSON object",
-	} {
-		err := decodeArgs(json.RawMessage(raw), s, &a)
-		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
-			t.Errorf("%q: got error %v, want %q", raw, err, wantErr)
+func TestInputSchemaRejectsUnknownEnum(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected a panic")
 		}
-	}
+	}()
+	inputSchema[struct {
+		A string `json:"a" enum:"nope"`
+	}]()
 }
 
 func TestEnumsComeFromNotePackage(t *testing.T) {
