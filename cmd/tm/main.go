@@ -3,12 +3,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/hariya99/team-memory/internal/app"
 	"github.com/hariya99/team-memory/internal/mcp"
@@ -129,8 +134,9 @@ Done. Next:
 }
 
 // runServe implements `tm serve [--read-only]`: it runs the MCP server on
-// stdin and stdout until the client closes the connection. With --read-only
-// the server does not offer the propose tool, so agents cannot write notes.
+// stdin and stdout until the client closes the connection or tm receives an
+// interrupt or termination signal. With --read-only the server does not offer
+// the propose tool, so agents cannot write notes.
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	ro := fs.Bool("read-only", false, "do not offer the propose tool")
@@ -139,8 +145,10 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	s := &mcp.Server{App: a, ReadOnly: *ro, Version: version}
-	return s.Serve(os.Stdin, os.Stdout)
+	return s.Serve(ctx, &sdk.StdioTransport{})
 }
 
 // runMap implements `tm map [--hook]`, which prints every current lesson.

@@ -51,7 +51,7 @@ default. A module dependency is allowed only when all of these hold:
 1. **It solves a real problem.** The standard library can't do it reasonably, and
    writing it ourselves would be a correctness or maintenance risk: a protocol that
    keeps changing, a format users write by hand, security-critical rules. Small,
-   stable code (BM25, the schema generator) stays ours.
+   stable code (BM25, the embeddings client) stays ours.
 2. **Pure Go, no cgo.** tm stays one static binary that cross-compiles everywhere.
 3. **Works with tm's minimum Go version** (go.mod). Check the module's own go.mod.
 4. **Widely used and maintained**: recent releases, issues answered, not archived.
@@ -75,10 +75,10 @@ fails on a missing comment or one that doesn't start with the name.
 ```
 cmd/tm/              CLI: one run<Command> function per subcommand
 internal/app/        operations shared by the CLI and the MCP server
-internal/mcp/        MCP server over stdio
-  server.go          JSON-RPC protocol and typed results
+internal/mcp/        MCP server over stdio, on the official Go SDK
+  server.go          the SDK server: instructions, capabilities, annotations
   tools.go           the tools: argument structs, handlers, the toolset table
-  schema.go          input schemas generated from argument struct tags
+  schema.go          input schemas inferred from argument structs, plus enums
 internal/note/       note format: parse, render; allowed Types, Statuses, Scopes
 internal/search/     BM25 + optional semantic ranking, rank fusion, scope resolution
 internal/store/      where each scope's folder is; loads notes narrowest first
@@ -92,10 +92,12 @@ examples/acme-shop/  demo knowledge base, also used as test fixtures
 
 ## Common changes
 
-- **Add an MCP tool:** in `internal/mcp/tools.go`, add an argument struct (tags:
-  `json`, `desc`, `required:"true"`, `enum:"<key>"`), a `(*Server)` method taking it,
-  and an entry in `toolset`. The schema is generated; don't hand-write one. New enum
-  lists go in `enums` in `schema.go`, pointing at the canonical slice.
+- **Add an MCP tool:** in `internal/mcp/tools.go`, add an argument struct, a
+  `(*Server)` method taking it and returning text, and an entry in `toolset`. Fields
+  without `omitempty` in their `json` tag are required; `jsonschema:"..."` is the
+  description and `enum:"<key>"` the allowed values. The SDK infers the schema and
+  validates calls against it; don't hand-write one. New enum lists go in `enums` in
+  `schema.go`, pointing at the canonical slice.
 - **Add a note type, status or scope:** edit the lists in `internal/note/note.go`.
   Lint, propose and the MCP schemas read them from there.
 - **Add a CLI command:** a `run<Name>` function in `cmd/tm/main.go`, a case in `main`,
@@ -112,7 +114,8 @@ examples/acme-shop/  demo knowledge base, also used as test fixtures
   (see `server` in `internal/mcp/server_test.go`).
 - Tests must not need a network or a real embeddings model; use `httptest` (see the
   fake endpoint in `internal/search/search_test.go`).
-- Prefer exercising MCP behavior end to end through `Serve` with JSON-RPC lines.
+- Prefer exercising MCP behavior end to end through `Serve` with JSON-RPC lines
+  (see `session` in `internal/mcp/server_test.go`).
 
 ## Git
 
