@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -21,8 +22,28 @@ import (
 	"github.com/hariya99/team-memory/internal/search"
 )
 
-// version is reported by `tm version` and to MCP clients in serverInfo.
-var version = "0.1.0"
+// version is the release this binary was built from, without the leading "v".
+// GoReleaser sets it from the git tag with -ldflags "-X main.version=..."; any
+// other build leaves it as "dev", and currentVersion looks further.
+var version = "dev"
+
+// currentVersion returns the version reported by `tm version` and to MCP
+// clients in serverInfo. It prefers version when the build set it. Otherwise
+// it uses the module version Go records in the binary, which is the release
+// for `go install github.com/hariya99/team-memory/cmd/tm@v0.2.0` and a
+// pseudo-version for a build from a git checkout. Without either it returns
+// "dev".
+func currentVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return strings.TrimPrefix(v, "v")
+		}
+	}
+	return version
+}
 
 // usageText is printed for `tm help` and whenever the command line is wrong.
 const usageText = `tm — shared, human-approved memory for coding agents
@@ -75,7 +96,7 @@ func main() {
 	case "stats":
 		err = runStats()
 	case "version", "--version":
-		fmt.Println("tm", version)
+		fmt.Println("tm", currentVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usageText)
 	default:
@@ -147,7 +168,7 @@ func runServe(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &mcp.Server{App: a, ReadOnly: *ro, Version: version}
+	s := &mcp.Server{App: a, ReadOnly: *ro, Version: currentVersion()}
 	return s.Serve(ctx, &sdk.StdioTransport{})
 }
 

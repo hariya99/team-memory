@@ -121,5 +121,19 @@ examples/acme-shop/  demo knowledge base, also used as test fixtures
 
 - One concern per pull request, on a branch named for the change
   (e.g. `docs/go-doc-comments`, `mcp/tool-registry`).
-- Commit messages: a short imperative subject, then a body explaining why.
+- Commit messages and PR titles are [Conventional Commits](https://www.conventionalcommits.org):
+  `type(scope): short imperative subject`, then a body explaining why. PRs are
+  squash-merged, so the PR title becomes the commit on `main`; the `pr-title`
+  workflow checks it.
+- The type decides the next release: `fix` and `perf` bump the patch, `feat` the
+  minor, and `!` after the type (or a `BREAKING CHANGE:` footer) the major (the
+  minor while below 1.0). `docs`, `refactor`, `test`, `build`, `ci` and `chore`
+  don't release on their own.
+- Releases are cut by release-please: it keeps a release PR open that bumps the
+  version and updates `CHANGELOG.md`; merging it tags `vX.Y.Z` and creates the
+  GitHub release. GoReleaser (`.goreleaser.yaml`) then builds the binaries,
+  attaches them and updates the Homebrew tap (`hariya99/homebrew-tap`). The tag is
+  the only source of the version: GoReleaser sets `main.version` from it, so never
+  write a version into the code or tag by hand. Check GoReleaser changes with
+  `goreleaser check` and `goreleaser release --snapshot --clean`.
 - Behavior changes, however small, are called out in the PR description.
