@@ -1,0 +1,73 @@
+# GoReleaser builds and publishes tm when release-please creates a release.
+# Try it locally without publishing anything:
+#   goreleaser check
+#   goreleaser release --snapshot --clean
+version: 2
+
+project_name: tm
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: tm
+    main: ./cmd/tm
+    binary: tm
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    # -trimpath and the commit time as mtime make builds reproducible.
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: tm
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+# release-please writes CHANGELOG.md and the release notes; GoReleaser only
+# attaches the archives to the release it already created.
+changelog:
+  disable: true
+
+release:
+  mode: keep-existing
+
+homebrew_casks:
+  - name: tm
+    description: Shared, human-approved memory for coding agents
+    homepage: https://github.com/hariya99/team-memory
+    license: MIT
+    repository:
+      owner: hariya99
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "tm {{ .Tag }}"
+    # Skip the tap until HOMEBREW_TAP_TOKEN is configured, so releases still
+    # publish binaries before the tap exists.
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
+    # The binary is not notarized by Apple; clear the quarantine flag so
+    # Gatekeeper doesn't block it on first run.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/tm"]
+          end
